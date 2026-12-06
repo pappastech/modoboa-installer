@@ -246,6 +246,17 @@ ConfigDictTemplate = [
                 "option": "devmode",
                 "default": "false",
             },
+            {
+                # Install a prebuilt Modoboa wheel (the pappastech build with the
+                # Backups and Bayes training pages) instead of the PyPI release.
+                "option": "package_url",
+                "default": "",
+            },
+            {
+                # Required with package_url: the wheel is verified before install.
+                "option": "package_sha256",
+                "default": "",
+            },
         ]
     },
     {
@@ -580,5 +591,57 @@ ConfigDictTemplate = [
                 "default": DEFAULT_BACKUP_DIRECTORY
             }
         ]
-    }
+    },
+    {
+        "name": "mailbackup",
+        "if": ["database.engine=mysql"],
+        "values": [
+            {
+                # The backup script dumps with mariadb-dump (MySQL/MariaDB only).
+                "option": "enabled",
+                "default": ["database.engine=mysql"],
+                # Existing installations get no new cron job unless they ask for it.
+                "upgrade_default": "false",
+            },
+            {
+                # Must be a mounted filesystem when the backup runs.
+                "option": "backup_mount",
+                "default": "/srv/backup",
+            },
+            {
+                # Empty: <backup_mount>/<short hostname>
+                "option": "backup_root",
+                "default": "",
+            },
+            {"option": "keep_days", "default": "60"},
+            {"option": "db_every_days", "default": "1"},
+            {"option": "config_every_days", "default": "7"},
+            {"option": "mail_every_days", "default": "7"},
+        ]
+    },
+    {
+        "name": "bayestrain",
+        "if": ["antispam.enabled=true", "antispam.type=amavis"],
+        "values": [
+            {
+                "option": "enabled",
+                "default": ["antispam.enabled=true", "antispam.type=amavis"],
+                "upgrade_default": "false",
+            },
+            {
+                # "yes" turns learning on; the default only counts and reports.
+                "option": "learn",
+                "default": "no",
+            },
+            {
+                # Space separated; empty means the installer domain.
+                "option": "trusted_domains",
+                "default": "",
+            },
+            {"option": "min_age", "default": "1d"},
+            {"option": "max_size", "default": "500000"},
+            {"option": "max_per_user", "default": "200"},
+            {"option": "max_total", "default": "1000"},
+        ]
+    },
 ]

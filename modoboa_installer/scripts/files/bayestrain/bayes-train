@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""bayes-train: nightly Bayes training batch for the Modoboa/Amavis/SpamAssassin mail server.
+
+Spam  = message in SPAM_FOLDER that Amavis did not flag (user moved it there: a miss).
+Ham   = message outside HAM_EXCLUDE folders that Amavis flagged (user rescued it: a false positive).
+Only trusted-domain mailboxes, only messages older than MIN_AGE, capped per user and in total.
+Dry mode (LEARN=no or --dry) counts candidates and writes a report, but learns nothing.
+"""
+import argparse, datetime, fcntl, json, os, re, shutil, socket, subprocess, sys, tempfile, time, uuid
+
+# cron gives /etc/cron.d jobs only /usr/bin:/bin; runuser lives in /usr/sbin
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:" + os.environ.get("PATH", "")
+CONF = os.environ.get("BAYES_TRAIN_CONF", "/etc/bayes-train.conf")
+DEF = dict(LEARN="no", TRUSTED_DOMAINS="", MAIL_ROOT="/srv/vmail", MIN_AGE="1d",
+           MAX_SIZE="500000", MAX_PER_USER="200", MAX_TOTAL="1000", SPAM_FOLDER="Junk",
+           HAM_EXCLUDE="Junk,Trash,Drafts,Sent", SA_USER="amavis", SA_DB="spamassassin",
+           STATE="/var/lib/bayes-train", LOG="/var/log/bayes-train.log",
+           REPORT_CMD="runuser -u modoboa -- /srv/modoboa/env/bin/python /srv/modoboa/instance/manage.py bayes_import",
+           KEEP_REPORT_DAYS="90")
+
+def load_conf():
+    c = dict(DEF)
+    if os.path.exists(CONF):
+        for line in open(CONF):
+            line = line.split("#", 1)[0].strip()
+            if "=" in line:
+                k, v = line.split("=", 1)
+                c[k.strip()] = v.strip().strip('"').strip("'")
+    return c
+
+def run(cmd, timeout=120):
+    p = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    return p.returncode, p.stdout, p.stderr.decode(errors="replace").strip()
+
+def log(c, msg):
+    line = "%s %s" % (time.strftime("%F %T"), msg)
+    print(line)
+    try:
+        with open(c["LOG"], "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+def users(c):
+    for dom in c["TRUSTED_DOMAINS"].split():
+        d = os.path.join(c["MAIL_ROOT"], dom)
+        if os.path.isdir(d):
+            for e in sorted(os.listdir(d)):
+                if not e.startswith(".") and os.path.isdir(os.path.join(d, e)):
+                    yield "%s@%s" % (e, dom)
+
+def mailboxes(user):
+    rc, out, err = run(["doveadm", "mailbox", "list", "-u", user])
+    if rc != 0:
+        raise RuntimeError("mailbox list: %s" % err)
+    return [l.strip() for l in out.decode(errors="replace").splitlines() if l.strip()]
+
+def search(c, user, mailbox, flag):
+    rc, out, err = run(["doveadm", "search", "-u", user, "mailbox", mailbox, "savedbefore", c["MIN_AGE"],
+                        "smaller", c["MAX_SIZE"], "header", "X-Spam-Flag", flag])
+    if rc not in (0, 1):                      # doveadm exits 1 when nothing matches
+        raise RuntimeError("search %s: %s" % (mailbox, err))
+    res = []
+    for l in out.decode(errors="replace").splitlines():
+        p = l.split()
+        if len(p) == 2:
+            res.append((p[0], p[1]))
+    return res
+
+def fetch(user, guid, uid):
+    rc, out, err = run(["doveadm", "-f", "json", "fetch", "-u", user, "text", "mailbox-guid", guid, "uid", uid])
+    if rc != 0:
+        return None
+    try:
+        data = json.loads(out.decode("utf-8", "replace"))
+        if isinstance(data, list) and data:
+            data = data[0]
+        return data["text"].encode("utf-8", "replace")
+    except Exception:
+        return None
+
+def bayes_state(c):
+    q = "select spam_count, ham_count, token_count, last_expire from %s.bayes_vars where username='%s'" % (c["SA_DB"], c["SA_USER"])
+    rc, out, err = run(["mariadb", "-N", "-e", q])
+    if rc != 0 or not out.strip():
+        return None
+    s, h, t, e = out.decode().split()[:4]
+    return dict(spam=int(s), ham=int(h), tokens=int(t), last_expire=int(e))
+
+def sa_learn(c, kind, folder):
+    rc, out, err = run(["runuser", "-u", c["SA_USER"], "--", "sa-learn", "--" + kind, "--no-sync", folder], timeout=1800)
+    text = (out.decode(errors="replace") + " " + err).replace("\n", " ")
+    m = re.search(r"Learned tokens from (\d+) message\(s\) \((\d+) message\(s\) examined\)", text)
+    learned, examined = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    return rc, learned, examined, err
+
+def flush_reports(c):
+    """Deliver pending reports to Modoboa (fed on stdin: the files are root-only). Failures wait for the next run."""
+    pend = os.path.join(c["STATE"], "pending")
+    ok = left = 0
+    for name in sorted(os.listdir(pend)):
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(pend, name)
+        try:
+            with open(path, "rb") as f:
+                p = subprocess.run(c["REPORT_CMD"].split() + ["-"], stdin=f, capture_output=True, timeout=120)
+            good = p.returncode == 0
+            if not good:
+                log(c, "report delivery failed for %s: %s" % (name, (p.stderr or p.stdout).decode(errors="replace").strip()[:300]))
+        except (OSError, subprocess.SubprocessError) as e:
+            good = False
+            log(c, "report delivery failed for %s: %s" % (name, e))
+        if good:
+            os.unlink(path); ok += 1
+        else:
+            left += 1
+    if ok or left:
+        log(c, "reports to Modoboa: %d delivered, %d waiting" % (ok, left))
+    return left
+
+def prune_reports(c):
+    """Delete archived report files older than KEEP_REPORT_DAYS."""
+    limit = time.time() - int(c["KEEP_REPORT_DAYS"]) * 86400
+    d = os.path.join(c["STATE"], "reports")
+    for name in os.listdir(d):
+        p = os.path.join(d, name)
+        try:
+            if name.endswith(".json") and os.path.getmtime(p) < limit:
+                os.unlink(p)
+        except OSError:
+            pass
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry", action="store_true", help="count only, learn nothing (overrides LEARN=yes)")
+    ap.add_argument("--live", action="store_true", help="learn (overrides LEARN=no)")
+    a = ap.parse_args()
+    c = load_conf()
+    live = (c["LEARN"].lower() in ("yes", "true", "1") or a.live) and not a.dry
+    if os.geteuid() != 0 and not os.environ.get("BAYES_TRAIN_NOROOT"):
+        sys.exit("run as root")
+    os.makedirs(os.path.join(c["STATE"], "reports"), mode=0o700, exist_ok=True)
+    os.makedirs(os.path.join(c["STATE"], "pending"), mode=0o700, exist_ok=True)
+    lock = open(os.path.join(c["STATE"], "lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("another run is in progress")
+
+    started = datetime.datetime.now().astimezone()
+    per_user_cap, total_cap = int(c["MAX_PER_USER"]), int(c["MAX_TOTAL"])
+    exclude = {x.strip().lower() for x in c["HAM_EXCLUDE"].split(",") if x.strip()}
+    log(c, "start mode=%s" % ("LIVE" if live else "dry"))
+    before = bayes_state(c)
+    sel = {"spam": [], "ham": []}               # (user, guid, uid)
+    rows, errors = [], []
+    cand = {"spam": 0, "ham": 0}
+    for user in users(c):
+        row = {"user": user, "spam_candidates": 0, "ham_candidates": 0, "spam_selected": 0, "ham_selected": 0}
+        try:
+            found = {"spam": [], "ham": []}
+            names = mailboxes(user)
+            for mb in names:
+                if mb.lower() == c["SPAM_FOLDER"].lower():
+                    found["spam"] += [(user,) + m for m in search(c, user, mb, "NO")]
+                elif mb.lower() not in exclude:
+                    found["ham"] += [(user,) + m for m in search(c, user, mb, "YES")]
+            for kind in ("spam", "ham"):
+                row[kind + "_candidates"] = len(found[kind])
+                cand[kind] += len(found[kind])
+                take = found[kind][:per_user_cap]
+                take = take[:max(0, total_cap - len(sel[kind]))]
+                sel[kind] += take
+                row[kind + "_selected"] = len(take)
+        except Exception as e:
+            errors.append("%s: %s" % (user, e)); log(c, "error " + errors[-1])
+        rows.append(row)
+
+    learned = {"spam": 0, "ham": 0}
+    fetch_ok = fetch_bad = 0
+    if live:
+        tmp = tempfile.mkdtemp(prefix="bayes-train-")
+        try:
+            for kind in ("spam", "ham"):
+                d = os.path.join(tmp, kind); os.makedirs(d)
+                n = 0
+                for i, (user, guid, uid) in enumerate(sel[kind]):
+                    msg = fetch(user, guid, uid)
+                    if msg is None:
+                        fetch_bad += 1; continue
+                    fetch_ok += 1; n += 1
+                    open(os.path.join(d, "%06d" % i), "wb").write(msg)
+                if n:
+                    rc, l, ex, err = sa_learn(c, kind, d)
+                    if rc != 0:
+                        errors.append("sa-learn --%s failed: %s" % (kind, err[:200])); log(c, errors[-1])
+                    learned[kind] = l
+                    log(c, "%s: %d fetched, sa-learn learned %d (examined %d)" % (kind, n, l, ex))
+            rc, out, err = run(["runuser", "-u", c["SA_USER"], "--", "sa-learn", "--sync"], timeout=900)
+            if rc != 0:
+                errors.append("sa-learn --sync failed: %s" % err[:200])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    else:
+        for kind in ("spam", "ham"):             # plumbing check: can we read a couple of messages?
+            for user, guid, uid in sel[kind][:2]:
+                if fetch(user, guid, uid) is None: fetch_bad += 1
+                else: fetch_ok += 1
+        if fetch_bad:
+            errors.append("%d sample message(s) could not be read with doveadm fetch" % fetch_bad)
+    after = bayes_state(c)
+    finished = datetime.datetime.now().astimezone()
+    report = {
+        "uid": str(uuid.uuid4()), "host": socket.gethostname().split(".")[0],
+        "mode": "live" if live else "dry", "status": "failed" if errors else "ok",
+        "started": started.isoformat(), "finished": finished.isoformat(),
+        "message": "; ".join(errors)[:1000],
+        "bayes_before": before, "bayes_after": after,
+        "totals": {"spam_candidates": cand["spam"], "ham_candidates": cand["ham"],
+                   "spam_selected": len(sel["spam"]), "ham_selected": len(sel["ham"]),
+                   "spam_learned": learned["spam"], "ham_learned": learned["ham"],
+                   "sample_fetch_ok": fetch_ok if not live else None, "errors": len(errors)},
+        "users": [r for r in rows if r["spam_candidates"] or r["ham_candidates"]],
+        "settings": {k: c[k] for k in ("TRUSTED_DOMAINS", "MIN_AGE", "MAX_SIZE", "MAX_PER_USER", "MAX_TOTAL", "SPAM_FOLDER", "HAM_EXCLUDE")},
+    }
+    path = os.path.join(c["STATE"], "reports", "%s-bayes-%s.json" % (started.strftime("%Y%m%d-%H%M%S"), report["uid"]))
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(report, f, indent=1)
+    shutil.copyfile(path, os.path.join(c["STATE"], "pending", os.path.basename(path)))
+    os.chmod(os.path.join(c["STATE"], "pending", os.path.basename(path)), 0o600)
+    prune_reports(c)
+    flush_reports(c)
+    t = report["totals"]
+    log(c, "finished %s mode=%s spam: %d candidates/%d selected/%d learned; ham: %d/%d/%d; users with candidates=%d; errors=%d; report %s"
+        % (report["status"], report["mode"], t["spam_candidates"], t["spam_selected"], t["spam_learned"],
+           t["ham_candidates"], t["ham_selected"], t["ham_learned"], len(report["users"]), t["errors"], path))
+    if before and after:
+        log(c, "bayes db: spam %d->%d ham %d->%d tokens %d->%d" % (before["spam"], after["spam"], before["ham"], after["ham"], before["tokens"], after["tokens"]))
+    sys.exit(1 if errors else 0)
+
+if __name__ == "__main__":
+    main()

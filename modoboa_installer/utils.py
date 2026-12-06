@@ -431,6 +431,12 @@ def update_config(path, apply_update=True):
                     value = get_upgrade_default(section, option)
                     if value is not None:
                         new_config.set(section, option, value)
+        elif apply_update:
+            # A section added since the file was generated
+            for option in new_config.options(section):
+                value = get_upgrade_default(section, option)
+                if value is not None:
+                    new_config.set(section, option, value)
     if apply_update:
         if update:
             # Backing up old config file

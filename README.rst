@@ -275,6 +275,51 @@ Rspamd
 Rspamd
 
 
+pappastech build: backups and Bayes training
+============================================
+
+This fork can install a prebuilt Modoboa wheel that adds two read-only
+pages for super administrators, **Monitoring > Backups** and
+**Monitoring > Bayes training**, and two scheduled helpers that report to
+them. Edit ``installer.cfg`` after it is generated, then run the installer.
+
+Modoboa wheel
+-------------
+
+In the ``[modoboa]`` section::
+
+   package_url = https://.../modoboa-2.13.1.post2-py3-none-any.whl
+   package_sha256 = <64 hexadecimal digits>
+
+The checksum is mandatory and the file name must be
+``modoboa-<version>-py3-none-any.whl``. The upstream release the wheel is
+built on (``2.13.1`` for ``2.13.1.post2``) decides the dependency constraints
+and the compatible extensions. Without ``package_url`` the PyPI release is
+installed and the helpers below queue their reports instead of showing them.
+
+Backups (``[mailbackup]``)
+--------------------------
+
+Installs ``/usr/local/sbin/mail-backup`` with ``/etc/mail-backup.conf`` and
+a daily cron job (03:30): database dumps every day, then configuration and a
+mail archive per domain every 7 days, kept 60 days. The backup storage must
+be a mounted filesystem (``backup_mount``, ``/srv/backup`` by default); the
+script refuses to run otherwise. MySQL/MariaDB only.
+
+Bayes training (``[bayestrain]``)
+---------------------------------
+
+Installs ``/usr/local/sbin/bayes-train`` with ``/etc/bayes-train.conf`` and a
+nightly cron job (04:30). Spam that Amavis missed and the user moved to
+Junk, and mail Amavis flagged that the user rescued, train SpamAssassin's
+Bayes database. It starts in dry-run mode (``learn = no``): it only counts
+and reports. Set ``LEARN=yes`` in ``/etc/bayes-train.conf`` when the reports
+look right. ``trusted_domains`` (default: the installer domain) lists the
+domains whose mailboxes are used. Amavis only.
+
+Both components are off when an existing installation is updated, and
+can be turned on with ``enabled = true``.
+
 .. |workflow| image:: https://github.com/modoboa/modoboa-installer/workflows/Modoboa%20installer/badge.svg
 .. |codecov| image:: https://codecov.io/gh/modoboa/modoboa-installer/graph/badge.svg?token=Fo2o1GdHZq
    :target: https://codecov.io/gh/modoboa/modoboa-installer

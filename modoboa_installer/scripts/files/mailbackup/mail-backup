@@ -1,0 +1,214 @@
+#!/bin/bash
+# mail-backup: databases, configuration and mail backups of this mail server, to a mounted backup storage.
+# Settings live in /etc/mail-backup.conf. Run daily from /etc/cron.d/mail-backup;
+# each category (db, config, mail) only runs when its own EVERY_DAYS interval is due.
+#
+# Output (date first in every file name, so each file stands alone):
+#   db/<YYYY-MM-DD_HHMMSS>-<database>.sql.gz
+#   config/<YYYY-MM-DD_HHMMSS>-config.tar.gz
+#   mail/<YYYY-MM-DD>-<domain>.tar.gz
+# Each run is also reported to Modoboa (Monitoring > Backups) when REPORT_CMD works;
+# reports that cannot be delivered wait in /var/lib/mail-backup/pending and are retried.
+#
+# Usage: mail-backup [--force] [--only db|config|mail] [--status]
+#   --force   run the selected categories even if not due
+#   --only X  restrict to one category
+#   --status  show last success / next due per category and exit
+set -uo pipefail
+# cron gives /etc/cron.d jobs only /usr/bin:/bin; runuser lives in /usr/sbin
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+
+CONF=${MAIL_BACKUP_CONF:-/etc/mail-backup.conf}
+STATE=${MAIL_BACKUP_STATE:-/var/lib/mail-backup}
+LOCK=${MAIL_BACKUP_LOCK:-/run/mail-backup.lock}
+FORCE=0; ONLY=""; STATUS=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --force)  FORCE=1 ;;
+    --only)   shift; ONLY="${1:-}" ;;
+    --status) STATUS=1 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$ONLY" in ""|db|config|mail) ;; *) echo "--only must be db, config or mail" >&2; exit 2 ;; esac
+
+[ "${MAIL_BACKUP_NOROOT:-0}" = 1 ] || [ "$(id -u)" -eq 0 ] || { echo "mail-backup: run as root" >&2; exit 1; }
+[ -r "$CONF" ] || { echo "mail-backup: cannot read $CONF" >&2; exit 1; }
+# shellcheck disable=SC1090
+. "$CONF"
+
+: "${BACKUP_MOUNT:?}" "${BACKUP_ROOT:?}" "${KEEP_DAYS:=60}"
+: "${DB_ENABLED:=yes}" "${DB_EVERY_DAYS:=1}" "${CONFIG_ENABLED:=yes}" "${CONFIG_EVERY_DAYS:=7}"
+: "${MAIL_ENABLED:=yes}" "${MAIL_EVERY_DAYS:=7}" "${MAIL_SOURCE:=/srv/vmail}"
+: "${REPORT_ENABLED:=yes}"
+: "${REPORT_CMD:=runuser -u modoboa -- /srv/modoboa/env/bin/python /srv/modoboa/instance/manage.py backup_import}"
+mkdir -p "$STATE/pending"
+
+today=$(date +%F)
+enabled() { [ "$(eval echo "\${${1^^}_ENABLED}")" = yes ]; }
+every()   { eval echo "\${${1^^}_EVERY_DAYS}"; }
+last()    { cat "$STATE/$1.last" 2>/dev/null || true; }
+days_since() { # category -> days since last success, or empty if never
+  local l; l=$(last "$1"); [ -n "$l" ] || return 0
+  echo $(( ( $(date -d "$today" +%s) - $(date -d "$l" +%s) ) / 86400 ))
+}
+due() {
+  [ "$FORCE" = 1 ] && return 0
+  local d; d=$(days_since "$1"); [ -z "$d" ] && return 0
+  [ "$d" -ge "$(every "$1")" ]
+}
+
+if [ "$STATUS" = 1 ]; then
+  printf '%-8s %-8s %-12s %-14s %s\n' category enabled every-days last-success due
+  for c in db config mail; do
+    printf '%-8s %-8s %-12s %-14s %s\n' "$c" "$(eval echo "\${${c^^}_ENABLED}")" "$(every $c)" "$(last $c || true)" "$(due $c && echo yes || echo no)"
+  done
+  mountpoint -q "$BACKUP_MOUNT" && echo "NAS mounted at $BACKUP_MOUNT" || echo "NAS NOT mounted at $BACKUP_MOUNT"
+  echo "reports waiting to be sent to Modoboa: $(find "$STATE/pending" -name '*.json' 2>/dev/null | wc -l)"
+  exit 0
+fi
+
+exec 9>"$LOCK"; flock -n 9 || { echo "mail-backup: already running" >&2; exit 1; }
+
+FAILED=0
+LOG="$BACKUP_ROOT/logs/mail-backup-$today.log"
+log()  { echo "$(date '+%F %T') $*" >> "$LOG" 2>/dev/null || true; }
+fail() { log "ERROR: $*"; echo "mail-backup: $*" >&2; FAILED=1; }
+
+# Never write to the local disk by accident: the NAS must be mounted.
+if ! mountpoint -q "$BACKUP_MOUNT"; then
+  echo "mail-backup: $BACKUP_MOUNT is not a mounted filesystem, nothing backed up" >&2; exit 1
+fi
+mkdir -p "$BACKUP_ROOT"/{db,config,mail,logs} "$STATE/pending" || { echo "mail-backup: cannot create $BACKUP_ROOT" >&2; exit 1; }
+log "start (force=$FORCE only=${ONLY:-all})"
+ts=$(date +%F_%H%M%S)
+
+# ---- reports -------------------------------------------------------------------------
+# Items of the current category are collected in $ITEMS (tab separated:
+# name, path, size_bytes, status, message); write_report turns them into one JSON file.
+ITEMS=$(mktemp "$STATE/items.XXXXXX"); trap 'rm -f "$ITEMS"' EXIT
+add_item() { printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "${5:-}" >> "$ITEMS"; }
+size_of()  { stat -c %s "$1" 2>/dev/null || echo ""; }
+
+write_report() { # category status started_iso message
+  [ "$REPORT_ENABLED" = yes ] || { : > "$ITEMS"; return 0; }
+  local cat="$1" status="$2" started="$3" msg="${4:-}" uid out
+  uid=$(cat /proc/sys/kernel/random/uuid)
+  out="$STATE/pending/$(date +%Y%m%d-%H%M%S)-$cat-$uid.json"
+  python3 - "$cat" "$status" "$started" "$msg" "$uid" "$(every "$cat")" "$KEEP_DAYS" "$ITEMS" > "$out.part" <<'PY'
+import json, socket, sys, datetime
+cat, status, started, msg, uid, every, keep, items_file = sys.argv[1:9]
+items = []
+for line in open(items_file, encoding="utf-8", errors="replace"):
+    f = (line.rstrip("\n").split("\t") + [""] * 5)[:5]
+    items.append({"name": f[0], "path": f[1], "size_bytes": int(f[2]) if f[2].isdigit() else None,
+                  "status": f[3] or "ok", "message": f[4]})
+print(json.dumps({
+    "uid": uid, "host": socket.gethostname(), "category": cat, "status": status,
+    "started": started, "finished": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+    "every_days": int(every), "keep_days": int(keep), "message": msg, "items": items,
+}))
+PY
+  if [ $? -eq 0 ]; then mv "$out.part" "$out"; else rm -f "$out.part"; log "warning: could not build report for $cat"; fi
+  : > "$ITEMS"
+}
+
+flush_reports() { # deliver pending reports; failures stay for the next run
+  [ "$REPORT_ENABLED" = yes ] || return 0
+  local f ok=0 left=0
+  for f in "$STATE"/pending/*.json; do
+    [ -e "$f" ] || continue
+    if $REPORT_CMD - < "$f" >>"$LOG" 2>&1; then
+      mkdir -p "$BACKUP_ROOT/logs/reports" && mv "$f" "$BACKUP_ROOT/logs/reports/" 2>/dev/null || rm -f "$f"
+      ok=$((ok+1))
+    else
+      left=$((left+1))
+    fi
+  done
+  [ $((ok+left)) -eq 0 ] || log "reports to Modoboa: $ok delivered, $left waiting"
+}
+
+# ---- categories ----------------------------------------------------------------------
+prune_files() { # dir
+  find "$1" -maxdepth 1 -type f -mtime "+$KEEP_DAYS" -name '*.gz' -print -delete 2>/dev/null | while read -r f; do log "pruned $f"; done
+}
+
+run_db() {
+  local db tmp out ok=1 ev
+  for db in $DATABASES; do
+    out="$BACKUP_ROOT/db/${ts}-${db}.sql.gz"; tmp="$BACKUP_ROOT/db/.${ts}-${db}.sql.gz.part"
+    ev="--events"; [ "$db" = mysql ] && ev=""
+    if mariadb-dump --single-transaction --routines $ev --default-character-set=utf8mb4 "$db" 2>>"$LOG" | gzip -9 > "$tmp" \
+       && gzip -t "$tmp" && [ "$(zcat "$tmp" | tail -n 1 | grep -c 'Dump completed')" = 1 ]; then
+      mv "$tmp" "$out"; log "db $db ok ($(du -h "$out" | cut -f1))"
+      add_item "$db" "$out" "$(size_of "$out")" ok
+    else
+      rm -f "$tmp"; fail "database dump failed or incomplete: $db"; ok=0
+      add_item "$db" "" "" failed "dump failed or incomplete"
+    fi
+  done
+  [ $ok = 1 ] && prune_files "$BACKUP_ROOT/db"
+  [ $ok = 1 ]
+}
+
+run_config() {
+  local out tmp p paths=()
+  out="$BACKUP_ROOT/config/${ts}-config.tar.gz"; tmp="$BACKUP_ROOT/config/.${ts}-config.tar.gz.part"
+  for p in $CONFIG_PATHS; do
+    if [ -e "$p" ]; then paths+=("${p#/}"); else log "warning: config path missing: $p"; fi
+  done
+  [ ${#paths[@]} -gt 0 ] || { fail "no config paths exist"; add_item config "" "" failed "no config paths exist"; return 1; }
+  if tar -C / -czf "$tmp" "${paths[@]}" 2>>"$LOG" && tar -tzf "$tmp" >/dev/null 2>>"$LOG"; then
+    mv "$tmp" "$out"; log "config ok ($(du -h "$out" | cut -f1), ${#paths[@]} paths)"
+    add_item config "$out" "$(size_of "$out")" ok "${#paths[@]} paths"
+    prune_files "$BACKUP_ROOT/config"
+  else
+    rm -f "$tmp"; fail "config archive failed"; add_item config "" "" failed "archive failed"; return 1
+  fi
+}
+
+run_mail() {
+  # One tar.gz per mail domain (top-level folder of MAIL_SOURCE), named <date>-<domain>.tar.gz.
+  local d dom rc ok=1 n=0 out tmp
+  [ -d "$MAIL_SOURCE" ] || { fail "mail source missing: $MAIL_SOURCE"; add_item mail "" "" failed "source missing"; return 1; }
+  for d in "$MAIL_SOURCE"/*/; do
+    [ -d "$d" ] || continue
+    dom=$(basename "$d")
+    out="$BACKUP_ROOT/mail/${today}-${dom}.tar.gz"; tmp="$BACKUP_ROOT/mail/.${today}-${dom}.tar.gz.part"
+    tar -C "$MAIL_SOURCE" -czf "$tmp" "$dom" 2>>"$LOG"; rc=$?
+    # tar exit 1 = some files changed while being read (normal on a live mail server); 2+ = fatal
+    if [ $rc -le 1 ] && tar -tzf "$tmp" >/dev/null 2>>"$LOG"; then
+      mv "$tmp" "$out"; n=$((n+1)); log "mail $dom ok ($(du -h "$out" | cut -f1), tar exit $rc)"
+      add_item "$dom" "$out" "$(size_of "$out")" ok "tar exit $rc"
+    else
+      rm -f "$tmp"; fail "mail archive failed: $dom (tar exit $rc)"; ok=0
+      add_item "$dom" "" "" failed "tar exit $rc"
+    fi
+  done
+  if [ $ok = 1 ] && [ $n -gt 0 ]; then
+    log "mail backup $today ok ($n domains)"
+    prune_files "$BACKUP_ROOT/mail"
+    return 0
+  fi
+  [ $ok = 1 ] && { fail "no mail domains found in $MAIL_SOURCE"; add_item mail "" "" failed "no domains found"; }
+  return 1
+}
+
+for c in db config mail; do
+  [ -n "$ONLY" ] && [ "$ONLY" != "$c" ] && continue
+  enabled "$c" || { log "$c: disabled"; continue; }
+  due "$c" || { log "$c: not due yet"; continue; }
+  log "$c: starting"
+  started=$(date --iso-8601=seconds)
+  if "run_$c"; then
+    echo "$today" > "$STATE/$c.last"; write_report "$c" ok "$started" ""
+  else
+    fail "$c backup FAILED"; write_report "$c" failed "$started" "see ${LOG}"
+  fi
+done
+flush_reports
+log "finished (failed=$FAILED)"
+exit $FAILED

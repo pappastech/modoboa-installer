@@ -32,6 +32,21 @@ PRIMARY_APPS = [
 ]
 
 
+def get_extra_apps(config, antispam_apps):
+    """Components installed last, because they need the database, Modoboa and Amavis.
+
+    The backup script dumps with mariadb-dump (MySQL/MariaDB only) and the
+    Bayes training batch needs Amavis with SpamAssassin. Each one is still
+    skipped when its "enabled" option is false.
+    """
+    apps = []
+    if config.get("database", "engine") == "mysql":
+        apps.append("mailbackup")
+    if "amavis" in antispam_apps:
+        apps.append("bayestrain")
+    return apps
+
+
 def backup_system(config, args, antispam_apps):
     """Launch backup procedure."""
     disclaimers.backup_disclaimer()
@@ -262,7 +277,7 @@ def main(input_args):
         ssl_backend = ssl.get_backend(config)
         if ssl_backend and not args.upgrade:
             ssl_backend.generate_cert()
-        for appname in PRIMARY_APPS + antispam_apps:
+        for appname in PRIMARY_APPS + antispam_apps + get_extra_apps(config, antispam_apps):
             scripts.install(appname, config, args.upgrade, args.restore)
         # Modoboa workers run as users created by the scripts that follow it
         system.restart_service("supervisor")

@@ -1,5 +1,6 @@
 """Modoboa related tasks."""
 
+import hashlib
 import json
 import os
 import pwd
@@ -17,6 +18,9 @@ from . import base
 from . import redis
 
 CONSTRAINTS_URL = "https://github.com/modoboa/modoboa/releases/{}/constraints.txt"
+# modoboa-<release>[.postN]-py3-none-any.whl
+WHEEL_NAME = re.compile(
+    r"^modoboa-(?P<version>(?P<release>\d+\.\d+\.\d+)(?:\.post\d+)?)-py3-none-any\.whl$")
 
 
 class Modoboa(base.Installer):
@@ -77,6 +81,46 @@ class Modoboa(base.Installer):
         version += ".0" * (2 - version.count("."))
         return CONSTRAINTS_URL.format(f"download/{version}")
 
+    def _fetch_package(self):
+        """Download and verify the configured Modoboa wheel, if any.
+
+        Returns (path, upstream release) or (None, None) when the PyPI
+        package is to be used. The wheel is built on an upstream release
+        (2.13.1.post2 is built on 2.13.1): that release decides the
+        dependency constraints and the compatible extensions.
+        """
+        url = self.config.get("modoboa", "package_url", fallback="").strip()
+        if not url:
+            return None, None
+        sha256 = self.config.get(
+            "modoboa", "package_sha256", fallback="").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+            raise utils.FatalError(
+                "package_url requires package_sha256 (64 hexadecimal digits)")
+        name = os.path.basename(url.split("?", 1)[0])
+        match = WHEEL_NAME.match(name)
+        if not match:
+            raise utils.FatalError(
+                "package_url must point to a modoboa-<version>-py3-none-any.whl "
+                "file (got '{}')".format(name))
+        target_dir = os.path.join(self.home_dir, "package")
+        os.makedirs(target_dir, exist_ok=True)
+        shutil.chown(target_dir, self.user, self.user)
+        path = os.path.join(target_dir, name)
+        if os.path.exists(path):
+            os.unlink(path)
+        utils.exec_or_fail(
+            "wget -q -O '{}' '{}'".format(path, url),
+            "Failed to download {}".format(url))
+        with open(path, "rb") as fp:
+            digest = hashlib.sha256(fp.read()).hexdigest()
+        if digest != sha256:
+            os.unlink(path)
+            raise utils.FatalError(
+                "Checksum of {} does not match package_sha256".format(name))
+        shutil.chown(path, self.user, self.user)
+        return path, match.group("release")
+
     def _setup_venv(self):
         """Prepare a dedicated virtualenv."""
         python.setup_virtualenv(self.venv_path, sudo_user=self.user)
@@ -87,14 +131,20 @@ class Modoboa(base.Installer):
             extras = "mysql"
         if self.devmode:
             extras += ",dev"
-        if version == "latest":
+        wheel, release = self._fetch_package()
+        if wheel:
+            version = release
+            packages.append(f"{wheel}[{extras}]")
+        elif version == "latest":
             packages.append(f"modoboa[{extras}]")
+        else:
+            packages.append(f"modoboa[{extras}]=={version}")
+        if version == "latest":
             self.extensions = [
                 extension for extension in self.extensions
                 if extension not in compatibility_matrix.REMOVED_EXTENSIONS
             ]
         else:
-            packages.append(f"modoboa[{extras}]=={version}")
             self.extensions = [
                 extension for extension in self.extensions
                 if self.is_extension_ok_for_version(extension, version)
