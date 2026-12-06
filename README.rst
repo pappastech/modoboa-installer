@@ -278,24 +278,36 @@ Rspamd
 pappastech build: backups and Bayes training
 ============================================
 
-This fork can install a prebuilt Modoboa wheel that adds two read-only
-pages for super administrators, **Monitoring > Backups** and
-**Monitoring > Bayes training**, and two scheduled helpers that report to
-them. Edit ``installer.cfg`` after it is generated, then run the installer.
+This fork installs a Modoboa build with two read-only pages for super
+administrators, **Monitoring > Backups** and **Monitoring > Bayes training**,
+and two scheduled helpers that report to them. Settings below go in
+``installer.cfg``, which is generated on the first run.
 
-Modoboa wheel
--------------
+Modoboa package
+---------------
 
-In the ``[modoboa]`` section::
+By default (``package_source = fork`` in ``[modoboa]``) a fresh install
+downloads the latest release of ``package_repo`` (``pappastech/modoboa``): a
+ready-to-install package file (a Python "wheel") built by that repository's
+``Release wheel`` workflow whenever a tag ``ptmail-<version>`` is pushed. Its
+checksum is read from the release and verified before anything is installed.
+The upstream release it is built on (``2.13.1`` for ``2.13.1.post4``) decides
+the dependency constraints and the compatible extensions.
 
-   package_url = https://.../modoboa-2.13.1.post2-py3-none-any.whl
-   package_sha256 = <64 hexadecimal digits>
+* If the repository has no usable release yet, the stock PyPI package is
+  installed and a warning says the two pages are missing.
+* ``--version X`` installs that PyPI release, and ``package_source = pypi``
+  always does. Existing installations that update keep ``pypi`` until you
+  change it.
+* To pin one wheel, set ``package_url`` and ``package_sha256`` (both required;
+  the file name must be ``modoboa-<version>-py3-none-any.whl``).
 
-The checksum is mandatory and the file name must be
-``modoboa-<version>-py3-none-any.whl``. The upstream release the wheel is
-built on (``2.13.1`` for ``2.13.1.post2``) decides the dependency constraints
-and the compatible extensions. Without ``package_url`` the PyPI release is
-installed and the helpers below queue their reports instead of showing them.
+IPv6
+----
+
+Set ``ipv4_only = true`` in ``[general]`` on a server with IPv6 turned off:
+Postfix, Dovecot, nginx and OpenDKIM then use IPv4 only. The policy daemon
+always listens on ``127.0.0.1``, the address Postfix uses.
 
 Backups (``[mailbackup]``)
 --------------------------

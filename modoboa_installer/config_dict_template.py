@@ -253,13 +253,23 @@ ConfigDictTemplate = [
                 "default": "false",
             },
             {
-                # Install a prebuilt Modoboa wheel (the pappastech build with the
-                # Backups and Bayes training pages) instead of the PyPI release.
+                # "fork": the latest release of package_repo (this fork's build,
+                # with the Backups and Bayes training pages); "pypi": stock
+                # Modoboa. An explicit --version always installs from PyPI.
+                "option": "package_source",
+                "default": "fork",
+                "upgrade_default": "pypi",
+            },
+            {
+                "option": "package_repo",
+                "default": "pappastech/modoboa",
+            },
+            {
+                # To pin one wheel instead: its URL and checksum (both required).
                 "option": "package_url",
                 "default": "",
             },
             {
-                # Required with package_url: the wheel is verified before install.
                 "option": "package_sha256",
                 "default": "",
             },

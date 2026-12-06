@@ -32,6 +32,14 @@ def setUpModule():
         patcher = patch(target, return_value=return_value)
         patcher.start()
         unittest.addModuleCleanup(patcher.stop)
+    # No test reaches GitHub (the Modoboa fork release lookup)
+    import urllib.error
+
+    patcher = patch(
+        "urllib.request.urlopen",
+        side_effect=urllib.error.URLError("no network in tests"))
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 class ConfigFileTestCase(unittest.TestCase):
@@ -2326,6 +2334,14 @@ class ForkComponentsTestCase(unittest.TestCase):
         patcher = patch("modoboa_installer.package.backend")
         patcher.start()
         self.addCleanup(patcher.stop)
+        # GitHub is never reached: by default there is no release
+        import urllib.error
+
+        patcher = patch(
+            "urllib.request.urlopen",
+            side_effect=urllib.error.URLError("offline in tests"))
+        self.urlopen = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         shutil.rmtree(self.workdir)
@@ -2363,7 +2379,100 @@ class ForkComponentsTestCase(unittest.TestCase):
             ["mailbackup", "bayestrain"])
         self.assertEqual(run.get_extra_apps(self.config, ["rspamd"]), ["mailbackup"])
 
+    def fake_github(self, wheel_name="modoboa-2.13.1.post4-py3-none-any.whl",
+                    sha="a" * 64, assets=None):
+        """Answer the release lookup like GitHub does."""
+        import io
+        import json
+
+        base = "https://github.example/pappastech/modoboa/releases/download/t/"
+        if assets is None:
+            assets = [
+                {"name": wheel_name, "browser_download_url": base + wheel_name},
+                {"name": wheel_name + ".sha256",
+                 "browser_download_url": base + wheel_name + ".sha256"},
+            ]
+
+        def urlopen(request, timeout=None):
+            url = getattr(request, "full_url", request)
+            if url.endswith("/releases/latest"):
+                return io.BytesIO(json.dumps({"assets": assets}).encode())
+            return io.BytesIO("{}  {}\n".format(sha, wheel_name).encode())
+        self.urlopen.side_effect = urlopen
+        return base + wheel_name
+
+    def test_default_source_is_the_fork(self):
+        self.assertEqual(self.config.get("modoboa", "package_source"), "fork")
+        self.assertEqual(
+            self.config.get("modoboa", "package_repo"), "pappastech/modoboa")
+
+    def test_latest_fork_release_is_used(self):
+        url = self.fake_github(sha="b" * 64)
+        modoboa = self.get_modoboa()
+        self.assertEqual(modoboa._package_location(), (url, "b" * 64))
+        called = self.urlopen.call_args_list[0][0][0]
+        self.assertEqual(
+            called.full_url,
+            "https://api.github.com/repos/pappastech/modoboa/releases/latest")
+
+    def test_no_release_falls_back_to_pypi(self):
+        modoboa = self.get_modoboa()          # the lookup fails (offline)
+        self.assertEqual(modoboa._package_location(), (None, None))
+        for bad in ([], [{"name": "notes.txt", "browser_download_url": "x"}]):
+            self.fake_github(assets=bad)
+            self.assertEqual(modoboa._package_location(), (None, None))
+        # a wheel without its checksum file is not trusted
+        wheel = "modoboa-2.13.1-py3-none-any.whl"
+        self.fake_github(assets=[
+            {"name": wheel, "browser_download_url": "https://x.example/" + wheel}])
+        self.assertEqual(modoboa._package_location(), (None, None))
+
+    def test_explicit_version_and_pypi_source_skip_the_lookup(self):
+        self.fake_github()
+        modoboa = self.get_modoboa()
+        self.config.set("modoboa", "version", "2.12.0")
+        self.assertEqual(modoboa._package_location(), (None, None))
+        self.config.set("modoboa", "version", "latest")
+        self.config.set("modoboa", "package_source", "pypi")
+        self.assertEqual(modoboa._package_location(), (None, None))
+        self.urlopen.assert_not_called()
+
+    def test_pinned_wheel_wins_over_the_lookup(self):
+        self.fake_github()
+        self.config.set("modoboa", "package_url", self.WHEEL_URL)
+        self.config.set("modoboa", "package_sha256", "c" * 64)
+        modoboa = self.get_modoboa()
+        self.assertEqual(modoboa._package_location(), (self.WHEEL_URL, "c" * 64))
+        self.urlopen.assert_not_called()
+
+    def test_bad_source_or_repo_is_refused(self):
+        from modoboa_installer import utils
+
+        modoboa = self.get_modoboa()
+        self.config.set("modoboa", "package_source", "elsewhere")
+        with self.assertRaises(utils.FatalError):
+            modoboa._package_location()
+        self.config.set("modoboa", "package_source", "fork")
+        for repo in ("", "no-slash", "a/b/c", "owner/na me", "../x"):
+            self.config.set("modoboa", "package_repo", repo)
+            with self.assertRaises(utils.FatalError, msg=repo):
+                modoboa._package_location()
+
+    def test_release_wheel_is_downloaded_and_verified(self):
+        import hashlib
+
+        url = self.fake_github(sha=hashlib.sha256(b"wheel").hexdigest())
+        modoboa = self.get_modoboa()
+        with patch("modoboa_installer.utils.exec_or_fail",
+                   side_effect=self.fake_download(b"wheel")) as download, \
+                patch("shutil.chown"):
+            path, release = modoboa._fetch_package()
+        self.assertEqual(release, "2.13.1")
+        self.assertTrue(path.endswith("modoboa-2.13.1.post4-py3-none-any.whl"))
+        self.assertIn(url, download.call_args[0][0])
+
     def test_pypi_package_by_default(self):
+        self.config.set("modoboa", "package_source", "pypi")
         modoboa = self.get_modoboa()
         self.assertEqual(modoboa._fetch_package(), (None, None))
         with patch("modoboa_installer.python.setup_virtualenv"), \

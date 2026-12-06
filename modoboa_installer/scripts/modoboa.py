@@ -8,6 +8,8 @@ import random
 import re
 import shutil
 import stat
+import urllib.error
+import urllib.request
 
 from .. import compatibility_matrix
 from .. import python
@@ -81,19 +83,74 @@ class Modoboa(base.Installer):
         version += ".0" * (2 - version.count("."))
         return CONSTRAINTS_URL.format(f"download/{version}")
 
+    def _latest_fork_release(self):
+        """Wheel URL and checksum of the latest release of the Modoboa fork.
+
+        Returns None (after a warning) when there is no usable release, so a
+        fresh install still works with the stock package.
+        """
+        repo = self.config.get(
+            "modoboa", "package_repo", fallback="").strip()
+        if not re.fullmatch(r"[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*", repo):
+            raise utils.FatalError(
+                "package_repo must look like owner/name (got '{}')".format(repo))
+        api = "https://api.github.com/repos/{}/releases/latest".format(repo)
+        try:
+            request = urllib.request.Request(
+                api, headers={"User-Agent": "modoboa-installer"})
+            with urllib.request.urlopen(request, timeout=30) as response:
+                assets = json.load(response)["assets"]
+            wheels = [a for a in assets if WHEEL_NAME.match(a["name"])]
+            if len(wheels) != 1:
+                raise ValueError("expected one wheel in the release")
+            wheel = wheels[0]
+            sums = [a for a in assets if a["name"] == wheel["name"] + ".sha256"]
+            if len(sums) != 1:
+                raise ValueError("the release has no checksum file")
+            with urllib.request.urlopen(
+                    sums[0]["browser_download_url"], timeout=30) as response:
+                sha256 = response.read().decode().split()[0].lower()
+            return wheel["browser_download_url"], sha256
+        except (urllib.error.URLError, OSError, ValueError, KeyError,
+                IndexError) as err:
+            utils.printcolor(
+                "No usable release of {} ({}): installing the stock Modoboa "
+                "package instead. The Backups and Bayes training pages will "
+                "be missing.".format(repo, err), utils.YELLOW)
+            return None
+
+    def _package_location(self):
+        """Where the prebuilt wheel comes from: (url, sha256) or (None, None)."""
+        url = self.config.get("modoboa", "package_url", fallback="").strip()
+        sha256 = self.config.get(
+            "modoboa", "package_sha256", fallback="").strip().lower()
+        if url:
+            return url, sha256
+        source = self.config.get(
+            "modoboa", "package_source", fallback="pypi").strip()
+        if source not in ("fork", "pypi"):
+            raise utils.FatalError(
+                "package_source must be 'fork' or 'pypi' (got '{}')"
+                .format(source))
+        # An explicit --version asks for that PyPI release
+        if source == "fork" and self.config.get(
+                "modoboa", "version") == "latest":
+            found = self._latest_fork_release()
+            if found:
+                return found
+        return None, None
+
     def _fetch_package(self):
-        """Download and verify the configured Modoboa wheel, if any.
+        """Download and verify the Modoboa wheel to use, if any.
 
         Returns (path, upstream release) or (None, None) when the PyPI
         package is to be used. The wheel is built on an upstream release
         (2.13.1.post2 is built on 2.13.1): that release decides the
         dependency constraints and the compatible extensions.
         """
-        url = self.config.get("modoboa", "package_url", fallback="").strip()
+        url, sha256 = self._package_location()
         if not url:
             return None, None
-        sha256 = self.config.get(
-            "modoboa", "package_sha256", fallback="").strip().lower()
         if not re.fullmatch(r"[0-9a-f]{64}", sha256):
             raise utils.FatalError(
                 "package_url requires package_sha256 (64 hexadecimal digits)")
