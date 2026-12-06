@@ -1,9 +1,9 @@
 inet_interfaces = all
-inet_protocols = all
+inet_protocols = %{inet_protocols}
 myhostname = %hostname
 myorigin = $myhostname
 mydestination = $myhostname
-mynetworks = 127.0.0.0/8 [::1]/128
+mynetworks = 127.0.0.0/8%{mynetworks_ipv6}
 smtpd_banner = $myhostname ESMTP
 biff = no
 unknown_local_recipient_reject_code = 550

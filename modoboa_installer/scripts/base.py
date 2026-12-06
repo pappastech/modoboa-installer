@@ -132,6 +132,15 @@ class Installer:
         }
         for option, value in self.config.items("general"):
             context[option] = value
+        ipv4_only = self.config.getboolean(
+            "general", "ipv4_only", fallback=False)
+        context.update({
+            # "#" comments out a line that only makes sense with IPv6
+            "ipv6_hash": "#" if ipv4_only else "",
+            "ipv4_only_hash": "" if ipv4_only else "#",
+            "inet_protocols": "ipv4" if ipv4_only else "all",
+            "mynetworks_ipv6": "" if ipv4_only else " [::1]/128",
+        })
         for option, value in self.config.items(self.appname):
             context[option] = value
         for section in self.config.sections():

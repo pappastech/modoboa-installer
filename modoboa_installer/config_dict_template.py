@@ -29,7 +29,13 @@ ConfigDictTemplate = [
             {
                 "option": "hostname",
                 "default": "mail.%(domain)s",
-            }
+            },
+            {
+                # Servers with IPv6 turned off: listen on IPv4 only (Postfix,
+                # Dovecot, nginx, OpenDKIM) instead of failing on ::1 / [::].
+                "option": "ipv4_only",
+                "default": "false",
+            },
         ]
     },
     {

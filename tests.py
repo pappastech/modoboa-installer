@@ -2312,10 +2312,15 @@ class ForkComponentsTestCase(unittest.TestCase):
                 "--stop-after-configfile-check",
                 "--configfile", cfgfile,
                 "example.test"])
+        sys.stdout = sys.__stdout__
         self.config = configparser.ConfigParser()
         self.config.read(cfgfile)
         self.config.set("general", "domain", "example.test")
         self.config.set("general", "hostname", "mail.example.test")
+        self.config.set("dovecot", "domain", "example.test")
+        # normally set by the certificate step
+        self.config.set("general", "tls_cert_file", "/etc/ssl/certs/mail.crt")
+        self.config.set("general", "tls_key_file", "/etc/ssl/private/mail.key")
         self.config.set("modoboa", "version", "latest")
         self.config.set("modoboa", "install_beta", "False")
         patcher = patch("modoboa_installer.package.backend")
@@ -2497,6 +2502,70 @@ class ForkComponentsTestCase(unittest.TestCase):
         installer.dbengine = "postgres"
         with self.assertRaises(utils.FatalError):
             installer.pre_run()
+
+    def render_as(self, appname, name, only=None):
+        """Render a template of one application with the generic context."""
+        from modoboa_installer import utils
+        from modoboa_installer.scripts import base
+
+        if appname in ("dovecot", "modoboa"):   # the real classes look at what is installed
+            installer = type("T", (base.Installer,), {"appname": appname})(
+                self.config, False, None)
+        else:                          # templates need the script's own variables
+            import importlib
+
+            module = importlib.import_module("modoboa_installer.scripts." + appname)
+            installer = getattr(module, appname.capitalize())(self.config, False, None)
+        context = installer.get_template_context()
+        context.setdefault("db_driver", installer.db_driver)
+        with open(installer.get_file_path(name)) as fp:
+            text = fp.read()
+        if only:
+            # Templates with many variables of their own: render just these lines
+            text = "".join(line for line in text.splitlines(True) if only in line)
+        # variables the real run computes later (extra Postfix settings...) are empty here
+        import collections
+
+        return utils.ConfigFileTemplate(text).substitute(
+            collections.defaultdict(str, context))
+
+    def test_ipv6_by_default(self):
+        self.assertEqual(self.config.get("general", "ipv4_only"), "false")
+        main = self.render_as("postfix", "main.cf.tpl")
+        self.assertIn("inet_protocols = all\n", main)
+        self.assertIn("mynetworks = 127.0.0.0/8 [::1]/128\n", main)
+        self.assertEqual(
+            self.render_as("dovecot", "2.3/dovecot.conf.tpl", "listen = *"),
+            "#listen = *, ::\n#listen = *\n")
+        self.assertIn("\n::1\n", self.render_as("opendkim", "opendkim.hosts.tpl"))
+        self.assertIn("    listen [::]:80;\n", self.render_as("nginx", "modoboa.conf.tpl"))
+
+    def test_ipv4_only(self):
+        self.config.set("general", "ipv4_only", "true")
+        main = self.render_as("postfix", "main.cf.tpl")
+        self.assertIn("inet_protocols = ipv4\n", main)
+        self.assertIn("mynetworks = 127.0.0.0/8\n", main)
+        for version in ("2.3", "2.4"):
+            conf = self.render_as(
+                "dovecot", version + "/dovecot.conf.tpl", "listen = *")
+            self.assertEqual(conf, "#listen = *, ::\nlisten = *\n")
+        self.assertIn("\n#::1\n", self.render_as("opendkim", "opendkim.hosts.tpl"))
+        for name in ("modoboa.conf.tpl", "autoconfig.conf.tpl"):
+            conf = self.render_as("nginx", name)
+            self.assertNotIn("\n    listen [::]", conf)
+            self.assertIn("#listen [::]:80;", conf)
+
+    def test_policy_daemon_listens_where_postfix_connects(self):
+        daemon = self.render_as("modoboa", "supervisor.tpl")
+        self.assertIn("manage.py policy_daemon --host 127.0.0.1\n", daemon)
+        # Postfix asks for 127.0.0.1:9999 whatever the IPv6 setting
+        main = self.render_as("postfix", "main.cf.tpl")
+        self.assertIn("check_policy_service inet:127.0.0.1:9999", main)
+
+    def test_spam_to_junk_matches_the_start_of_the_status(self):
+        sieve = self.render_as("dovecot", "custom_after_sieve/spam-to-junk.sieve.tpl")
+        self.assertIn('header :matches "X-Spam-Status" "Yes*"', sieve)
+        self.assertNotIn(":contains", sieve)
 
     def test_scripts_are_shipped(self):
         from modoboa_installer.scripts.bayestrain import Bayestrain

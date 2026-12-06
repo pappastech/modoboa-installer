@@ -27,6 +27,7 @@ dovecot_storage_version = 2.4.0
 # If you want to specify non-default ports or anything more complex,
 # edit conf.d/master.conf.
 #listen = *, ::
+%{ipv4_only_hash}listen = *
 
 # Base directory where to store runtime data.
 #base_dir = /var/run/dovecot/

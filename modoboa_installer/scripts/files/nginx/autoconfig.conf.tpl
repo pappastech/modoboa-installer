@@ -1,9 +1,9 @@
 # Port 80 is kept for clients when the certificate does not cover %hostname
 server {
     listen 80;
-    listen [::]:80;
+    %{ipv6_hash}listen [::]:80;
     listen 443 ssl;
-    listen [::]:443 ssl;
+    %{ipv6_hash}listen [::]:443 ssl;
     server_name %hostname autodiscover.%domain;
     root %app_instance_path;
 

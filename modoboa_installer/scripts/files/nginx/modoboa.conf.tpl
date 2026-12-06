@@ -8,14 +8,14 @@ upstream modoboa_introspect {
 
 server {
     listen 80;
-    listen [::]:80;
+    %{ipv6_hash}listen [::]:80;
     server_name %hostname;
     rewrite ^ https://$server_name$request_uri? permanent;
 }
 
 server {
     listen 443 ssl http2;
-    listen [::]:443 ssl http2;
+    %{ipv6_hash}listen [::]:443 ssl http2;
     server_name %hostname;
     root %app_instance_path;
 
