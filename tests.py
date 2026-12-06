@@ -2437,15 +2437,15 @@ class ForkComponentsTestCase(unittest.TestCase):
         installer = Bayestrain(self.config, False, None)
         conf = self.render(installer, "bayes-train.conf.tpl")
         self.assertIn("LEARN=no\n", conf)
-        self.assertIn('TRUSTED_DOMAINS="example.test"', conf)
+        self.assertNotIn("TRUSTED_DOMAINS", conf)
+        self.assertIn(
+            'SOURCES_CMD="runuser -u modoboa -- /srv/modoboa/env/bin/python '
+            '/srv/modoboa/instance/manage.py bayes_sources"', conf)
         self.assertIn("MAIL_ROOT=/srv/vmail ", conf)
         self.assertIn("SA_DB=spamassassin\n", conf)
         self.assertIn(
             'REPORT_CMD="runuser -u modoboa -- /srv/modoboa/env/bin/python '
             '/srv/modoboa/instance/manage.py bayes_import"', conf)
-        self.config.set("bayestrain", "trusted_domains", "a.test b.test")
-        conf = self.render(installer, "bayes-train.conf.tpl")
-        self.assertIn('TRUSTED_DOMAINS="a.test b.test"', conf)
         cron = self.render(installer, "crontab.tpl")
         self.assertIn("30 4 * * * root /usr/local/sbin/bayes-train", cron)
         self.assertIn("PATH=/usr/local/sbin", cron)

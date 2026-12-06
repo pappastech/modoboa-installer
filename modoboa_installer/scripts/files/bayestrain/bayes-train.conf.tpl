@@ -2,8 +2,9 @@
 # Learning stays OFF until LEARN=yes. In dry mode the script only counts candidates and writes a report.
 LEARN=%{learn}
 
-# Only mailboxes in these domains are used as training sources (space separated).
-TRUSTED_DOMAINS="%{trusted_domains}"
+# The domains and mailboxes used as training sources are set in the Modoboa web interface
+# (Monitoring > Bayes training); this command reads them. Nothing is learned until some are added.
+SOURCES_CMD="%{sources_cmd}"
 MAIL_ROOT=%{mail_root}                 # layout: <MAIL_ROOT>/<domain>/<user>
 
 # A message must have sat in its folder at least this long (doveadm savedbefore syntax) before it is used.

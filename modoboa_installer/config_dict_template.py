@@ -633,11 +633,6 @@ ConfigDictTemplate = [
                 "option": "learn",
                 "default": "no",
             },
-            {
-                # Space separated; empty means the installer domain.
-                "option": "trusted_domains",
-                "default": "",
-            },
             {"option": "min_age", "default": "1d"},
             {"option": "max_size", "default": "500000"},
             {"option": "max_per_user", "default": "200"},

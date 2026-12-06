@@ -11,7 +11,8 @@ import argparse, datetime, fcntl, json, os, re, shutil, socket, subprocess, sys,
 # cron gives /etc/cron.d jobs only /usr/bin:/bin; runuser lives in /usr/sbin
 os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:" + os.environ.get("PATH", "")
 CONF = os.environ.get("BAYES_TRAIN_CONF", "/etc/bayes-train.conf")
-DEF = dict(LEARN="no", TRUSTED_DOMAINS="", MAIL_ROOT="/srv/vmail", MIN_AGE="1d",
+DEF = dict(LEARN="no", TRUSTED_DOMAINS="", MAIL_ROOT="/srv/vmail",
+           SOURCES_CMD="runuser -u modoboa -- /srv/modoboa/env/bin/python /srv/modoboa/instance/manage.py bayes_sources", MIN_AGE="1d",
            MAX_SIZE="500000", MAX_PER_USER="200", MAX_TOTAL="1000", SPAM_FOLDER="Junk",
            HAM_EXCLUDE="Junk,Trash,Drafts,Sent", SA_USER="amavis", SA_DB="spamassassin",
            STATE="/var/lib/bayes-train", LOG="/var/log/bayes-train.log",
@@ -41,13 +42,39 @@ def log(c, msg):
     except OSError:
         pass
 
-def users(c):
-    for dom in c["TRUSTED_DOMAINS"].split():
+def load_sources(c):
+    """Domains and mailboxes trusted for learning: set in the Modoboa web interface.
+
+    SOURCES_CMD prints {"domains": [...], "mailboxes": [...]}. Only when it is empty
+    is TRUSTED_DOMAINS from the configuration file used instead.
+    """
+    if not c["SOURCES_CMD"].strip():
+        return c["TRUSTED_DOMAINS"].split(), []
+    rc, out, err = run(c["SOURCES_CMD"].split(), timeout=120)
+    if rc != 0:
+        raise RuntimeError("cannot read the trusted sources from Modoboa: %s" % (err or "exit %d" % rc)[:200])
+    try:
+        data = json.loads(out.decode("utf-8", "replace"))
+        domains = [str(d) for d in data["domains"]]
+        boxes = [str(m) for m in data["mailboxes"]]
+    except (ValueError, KeyError, TypeError):
+        raise RuntimeError("unreadable answer from the trusted sources command")
+    return domains, boxes
+
+def users(c, domains, boxes):
+    """Mailboxes to read: every mailbox folder of the trusted domains, plus the listed mailboxes."""
+    seen = set()
+    for dom in domains:
         d = os.path.join(c["MAIL_ROOT"], dom)
         if os.path.isdir(d):
             for e in sorted(os.listdir(d)):
                 if not e.startswith(".") and os.path.isdir(os.path.join(d, e)):
-                    yield "%s@%s" % (e, dom)
+                    seen.add("%s@%s" % (e, dom))
+    for addr in boxes:
+        local, _, dom = addr.partition("@")
+        if local and dom and os.path.isdir(os.path.join(c["MAIL_ROOT"], dom, local)):
+            seen.add(addr)
+    return sorted(seen)
 
 def mailboxes(user):
     rc, out, err = run(["doveadm", "mailbox", "list", "-u", user])
@@ -156,7 +183,14 @@ def main():
     sel = {"spam": [], "ham": []}               # (user, guid, uid)
     rows, errors = [], []
     cand = {"spam": 0, "ham": 0}
-    for user in users(c):
+    domains, boxes = [], []
+    try:
+        domains, boxes = load_sources(c)
+    except RuntimeError as e:
+        errors.append(str(e)); log(c, "error " + errors[-1])
+    if not errors and not domains and not boxes:
+        log(c, "no trusted domains or mailboxes are set (Monitoring > Bayes training): nothing to learn from")
+    for user in ([] if errors else users(c, domains, boxes)):
         row = {"user": user, "spam_candidates": 0, "ham_candidates": 0, "spam_selected": 0, "ham_selected": 0}
         try:
             found = {"spam": [], "ham": []}
@@ -222,7 +256,8 @@ def main():
                    "spam_learned": learned["spam"], "ham_learned": learned["ham"],
                    "sample_fetch_ok": fetch_ok if not live else None, "errors": len(errors)},
         "users": [r for r in rows if r["spam_candidates"] or r["ham_candidates"]],
-        "settings": {k: c[k] for k in ("TRUSTED_DOMAINS", "MIN_AGE", "MAX_SIZE", "MAX_PER_USER", "MAX_TOTAL", "SPAM_FOLDER", "HAM_EXCLUDE")},
+        "settings": dict({k: c[k] for k in ("MIN_AGE", "MAX_SIZE", "MAX_PER_USER", "MAX_TOTAL", "SPAM_FOLDER", "HAM_EXCLUDE")},
+                         trusted_domains=" ".join(domains), trusted_mailboxes=" ".join(boxes)),
     }
     path = os.path.join(c["STATE"], "reports", "%s-bayes-%s.json" % (started.strftime("%Y%m%d-%H%M%S"), report["uid"]))
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

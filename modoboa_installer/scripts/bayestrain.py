@@ -19,20 +19,23 @@ class Bayestrain(base.Installer):
         "bayes-train.conf=/etc/bayes-train.conf",
     ]
 
+    def manage_cmd(self, command):
+        """A Modoboa management command, run as the Modoboa user."""
+        return "runuser -u {} -- {}/bin/python {}/manage.py {}".format(
+            self.config.get("modoboa", "user"),
+            self.config.get("modoboa", "venv_path"),
+            self.config.get("modoboa", "instance_path"),
+            command)
+
     def get_template_context(self):
         """Values for the templates."""
         context = super().get_template_context()
-        trusted = self.config.get(self.appname, "trusted_domains") or self.config.get(
-            "general", "domain")
         context.update({
             "cron_error_recipient": self.config.get("modoboa", "cron_error_recipient"),
-            "trusted_domains": trusted,
             "mail_root": self.config.get("dovecot", "home_dir"),
             "sa_dbname": self.config.get("spamassassin", "dbname"),
-            "report_cmd": "runuser -u {} -- {}/bin/python {}/manage.py bayes_import".format(
-                self.config.get("modoboa", "user"),
-                self.config.get("modoboa", "venv_path"),
-                self.config.get("modoboa", "instance_path")),
+            "report_cmd": self.manage_cmd("bayes_import"),
+            "sources_cmd": self.manage_cmd("bayes_sources"),
         })
         return context
 
@@ -58,6 +61,9 @@ class Bayestrain(base.Installer):
         log = "/var/log/bayes-train.log"
         open(log, "a").close()
         os.chmod(log, 0o640)
+        utils.printcolor(
+            "bayes-train learns from nothing until you add trusted domains or "
+            "mailboxes in Monitoring > Bayes training.", utils.YELLOW)
         if self.config.get(self.appname, "learn") != "yes":
             utils.printcolor(
                 "bayes-train starts in dry-run mode: set LEARN=yes in "

@@ -314,8 +314,9 @@ nightly cron job (04:30). Spam that Amavis missed and the user moved to
 Junk, and mail Amavis flagged that the user rescued, train SpamAssassin's
 Bayes database. It starts in dry-run mode (``learn = no``): it only counts
 and reports. Set ``LEARN=yes`` in ``/etc/bayes-train.conf`` when the reports
-look right. ``trusted_domains`` (default: the installer domain) lists the
-domains whose mailboxes are used. Amavis only.
+look right. The domains and mailboxes it learns from are chosen in
+**Monitoring > Bayes training** (a domain covers all of its mailboxes);
+nothing is learned until some are added. Amavis only.
 
 Both components are off when an existing installation is updated, and
 can be turned on with ``enabled = true``.
