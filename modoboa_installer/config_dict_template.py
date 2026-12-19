@@ -167,7 +167,7 @@ ConfigDictTemplate = [
             },
             {
                 "option": "max_retry",
-                "default": "20"
+                "default": "5"
             },
             {
                 "option": "ban_time",
@@ -175,7 +175,7 @@ ConfigDictTemplate = [
             },
             {
                 "option": "find_time",
-                "default": "30"
+                "default": "600"
             },
         ]
     },
