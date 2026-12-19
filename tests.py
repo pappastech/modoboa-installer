@@ -2272,7 +2272,8 @@ class DryRunTestCase(unittest.TestCase):
             sys.stdout.getvalue())
         expected = [
             "etc/postfix/main.cf",
-            "usr/local/bin/postlogin.sh",
+            "usr/local/bin/postlogin.sh" if dovecot == "2.4.1"
+            else "etc/dovecot/conf.d/15-last-login.conf",
             "etc/dovecot/conf.d/auth-sql.conf.ext" if dovecot == "2.4.1"
             else "etc/dovecot/dovecot-sql.conf.ext",
             "etc/amavis/conf.d/50-user" if antispam == "amavis"

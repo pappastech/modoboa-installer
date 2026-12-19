@@ -55,6 +55,7 @@ class Dovecot(base.Installer):
             "dovecot-dict-sql.conf.ext",
             "conf.d/10-ssl.conf",
             "conf.d/10-master.conf",
+            "conf.d/15-last-login.conf",
             "conf.d/20-lmtp.conf",
             "conf.d/10-ssl-keys.try",
             "conf.d/dovecot-oauth2.conf.ext",
@@ -136,9 +137,11 @@ class Dovecot(base.Installer):
     def get_config_files(self) -> list[str]:
         """Additional config files."""
         _config_files = self._get_config_files_for_version(self.version)
-        _config_files.append(
-            f"postlogin-{self.dbengine}.sh=/usr/local/bin/postlogin.sh"
-        )
+        if self.version == "2.4":
+            # 2.3 records mail logins with the last_login plugin instead
+            _config_files.append(
+                f"postlogin-{self.dbengine}.sh=/usr/local/bin/postlogin.sh"
+            )
         # Always needed: it also holds the location of users' Sieve scripts
         _config_files.append(
             f"{self.version}/conf.d/90-sieve.conf=conf.d/90-sieve.conf"
@@ -301,13 +304,14 @@ class Dovecot(base.Installer):
         for f in glob.glob(f"{self.get_file_path(f'{self.version}/conf.d')}/*"):
             if os.path.isfile(f) and not f.endswith(".tpl"):
                 utils.copy_file(f, "{}/conf.d".format(self.config_dir))
-        # Make postlogin script executable
-        utils.exec_cmd("chmod +x /usr/local/bin/postlogin.sh")
-        if self.dbengine == "mysql":
-            # This variant holds the database password
-            self.protect_file(
-                "/usr/local/bin/postlogin.sh",
-                self.config.get("modoboa", "user"), 0o750)
+        if self.version == "2.4":
+            # Make postlogin script executable
+            utils.exec_cmd("chmod +x /usr/local/bin/postlogin.sh")
+            if self.dbengine == "mysql":
+                # This variant holds the database password
+                self.protect_file(
+                    "/usr/local/bin/postlogin.sh",
+                    self.config.get("modoboa", "user"), 0o750)
         # Only root should have read access to the 10-ssl-keys.try
         # See https://github.com/modoboa/modoboa/issues/2570
         utils.exec_cmd("chmod 600 /etc/dovecot/conf.d/10-ssl-keys.try")

@@ -71,3 +71,19 @@ map {
     from_user = $from
   }
 }
+
+# Last IMAP/POP3 login per service and client address (Modoboa >= 2.14.1,
+# table created by Modoboa). Keep the address before the user in the key and
+# the default precision (seconds).
+map {
+  pattern = shared/last-login/$service/$remote_ip/$user
+  table = core_maillogin
+  value_field = last_access
+  value_type = uint
+
+  fields {
+    service = $service
+    remote_ip = $remote_ip
+    username = $user
+  }
+}
