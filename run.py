@@ -23,6 +23,7 @@ from modoboa_installer import disclaimers
 PRIMARY_APPS = [
     "redis",
     "fail2ban",
+    "unbound",
     "modoboa",
     "radicale",
     "uwsgi",
@@ -39,7 +40,7 @@ def get_extra_apps(config, antispam_apps):
     Bayes training batch needs Amavis with SpamAssassin. Each one is still
     skipped when its "enabled" option is false.
     """
-    apps = []
+    apps = ["loginwatch"]
     if config.get("database", "engine") == "mysql":
         apps.append("mailbackup")
     if "amavis" in antispam_apps:

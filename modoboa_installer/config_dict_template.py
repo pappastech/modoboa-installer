@@ -177,6 +177,21 @@ ConfigDictTemplate = [
                 "option": "find_time",
                 "default": "600"
             },
+            {
+                # Jails for mail logins (IMAP/POP3/SMTP AUTH): 5 failures in
+                # 10 minutes, and a slow one for password guessing spread over
+                # days. Existing installations must ask for them: they would
+                # replace jail files that were tuned by hand.
+                "option": "mail_jails",
+                "default": "true",
+                "upgrade_default": "false",
+            },
+            {
+                # Never banned by the mail jails: loopback, your own networks
+                # and the servers that relay through this one.
+                "option": "ignoreip",
+                "default": "127.0.0.1/8 ::1",
+            },
         ]
     },
     {
@@ -243,6 +258,14 @@ ConfigDictTemplate = [
                 "customizable": True,
                 "question":
                     "Please enter a mail recipient for cron error reports"
+            },
+            {
+                # Nightly: disable accounts without a login for the inactive
+                # account threshold and email the list to the Audit alerts
+                # recipients. Existing installations must ask for it.
+                "option": "inactive_accounts_job",
+                "default": "true",
+                "upgrade_default": "false",
             },
             {
                 "option": "extensions",
@@ -641,6 +664,42 @@ ConfigDictTemplate = [
             {"option": "db_every_days", "default": "1"},
             {"option": "config_every_days", "default": "7"},
             {"option": "mail_every_days", "default": "7"},
+        ]
+    },
+    {
+        "name": "unbound",
+        "values": [
+            {
+                # Changes the system's DNS settings, so existing installations
+                # must ask for it.
+                "option": "enabled",
+                "default": "true",
+                "upgrade_default": "false",
+            },
+            {
+                # Asked when Unbound does not answer. Empty: the resolvers the
+                # machine used before.
+                "option": "fallback_dns",
+                "default": "",
+            },
+        ]
+    },
+    {
+        "name": "loginwatch",
+        "values": [
+            {
+                # Reads the mail log; silent unless it finds something.
+                "option": "enabled",
+                "default": "true",
+                "upgrade_default": "false",
+            },
+            {
+                # Never reported: your own networks (CIDR, space separated).
+                "option": "trusted_networks",
+                "default": "127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16",
+            },
+            {"option": "hour", "default": "6"},
+            {"option": "minute", "default": "20"},
         ]
     },
     {

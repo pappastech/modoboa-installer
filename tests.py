@@ -2387,6 +2387,86 @@ class DryRunTestCase(unittest.TestCase):
                 self.check_install(*case)
 
 
+class HardeningComponentsTestCase(unittest.TestCase):
+    """Port 25 login, mail fail2ban jails, login-watch and Unbound."""
+
+    def render(self, template, **values):
+        import string
+        here = os.path.join(os.path.dirname(__file__), "modoboa_installer", "scripts", "files")
+
+        class T(string.Template):
+            delimiter = "%"
+
+        with open(os.path.join(here, template)) as fp:
+            return T(fp.read()).safe_substitute(**values)
+
+    def test_postfix_has_no_login_on_port_25(self):
+        here = os.path.join(os.path.dirname(__file__), "modoboa_installer", "scripts", "files", "postfix")
+        main = open(os.path.join(here, "main.cf.tpl")).read()
+        self.assertIn("smtpd_tls_auth_only = yes", main)
+        self.assertIn("smtpd_sasl_auth_enable = no", main)
+        self.assertNotIn("smtpd_sasl_auth_enable = yes", main)
+        master = open(os.path.join(here, "master.cf.tpl")).read()
+        self.assertIn("-o smtpd_sasl_auth_enable=yes", master)
+
+    def test_mail_jails_default_and_upgrade(self):
+        from modoboa_installer import config_dict_template as cdt
+        section = [s for s in cdt.ConfigDictTemplate if s["name"] == "fail2ban"][0]
+        opt = [v for v in section["values"] if v["option"] == "mail_jails"][0]
+        self.assertEqual(opt["default"], "true")
+        self.assertEqual(opt["upgrade_default"], "false")
+
+    def test_mail_jail_files(self):
+        from modoboa_installer.scripts import fail2ban
+        installer = fail2ban.Fail2ban.__new__(fail2ban.Fail2ban)
+        installer.config = configparser.ConfigParser()
+        installer.config.add_section("fail2ban")
+        installer.config.set("fail2ban", "mail_jails", "false")
+        self.assertEqual(installer.get_config_files(), fail2ban.Fail2ban.config_files)
+        installer.config.set("fail2ban", "mail_jails", "true")
+        files = installer.get_config_files()
+        self.assertIn("jail.d/mail-auth-slow.conf", files)
+        self.assertIn("fail2ban.d/mail-dbpurge.conf", files)
+        text = self.render("fail2ban/jail.d/mail-auth.conf.tpl", ignoreip="127.0.0.1/8 10.1.0.0/16")
+        self.assertIn("ignoreip = 127.0.0.1/8 10.1.0.0/16", text)
+        self.assertNotIn("%", text)
+
+    def test_unbound_resolv_conf(self):
+        from modoboa_installer.scripts import unbound
+        current = "domain example.org\nsearch example.org\nnameserver 10.0.0.2\nnameserver 10.0.0.3\n"
+        self.assertEqual(
+            unbound.build_resolv_conf(current, ["10.0.0.2"]),
+            "domain example.org\nsearch example.org\nnameserver 127.0.0.1\nnameserver 10.0.0.2\n")
+        self.assertEqual(unbound.nameservers(current), ["10.0.0.2", "10.0.0.3"])
+        self.assertIn("supersede domain-name-servers 127.0.0.1, 10.0.0.2;", unbound.dhclient_lines(["10.0.0.2"]))
+
+    def test_inactive_accounts_job(self):
+        from modoboa_installer import config_dict_template as cdt
+        section = [s for s in cdt.ConfigDictTemplate if s["name"] == "modoboa"][0]
+        opt = [v for v in section["values"] if v["option"] == "inactive_accounts_job"][0]
+        self.assertEqual(opt["default"], "true")
+        self.assertEqual(opt["upgrade_default"], "false")
+        text = self.render(
+            "modoboa/inactive-accounts.tpl", cron_error_recipient="a@example.org",
+            user="modoboa", venv_path="/srv/modoboa/env", instance_path="/srv/modoboa/instance")
+        self.assertIn(
+            "40 3 * * * modoboa /srv/modoboa/env/bin/python /srv/modoboa/instance/manage.py "
+            "clean_inactive_accounts --silent --notify", text)
+
+    def test_login_watch_trusted_networks(self):
+        import importlib.machinery
+        import importlib.util
+        path = os.path.join(os.path.dirname(__file__), "modoboa_installer", "scripts", "files", "loginwatch", "login-watch")
+        loader = importlib.machinery.SourceFileLoader("login_watch", path)
+        spec = importlib.util.spec_from_loader("login_watch", loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        self.assertTrue(module.is_trusted("192.168.4.4"))
+        self.assertTrue(module.is_trusted("127.0.0.1"))
+        self.assertFalse(module.is_trusted("203.0.113.9"))
+        self.assertFalse(module.is_trusted("not an address"))
+
+
 class ForkComponentsTestCase(unittest.TestCase):
     """Prebuilt Modoboa wheel, scheduled backups and Bayes training."""
 
@@ -2452,13 +2532,17 @@ class ForkComponentsTestCase(unittest.TestCase):
         self.assertFalse(self.config.getboolean("mailbackup", "enabled"))
 
     def test_extra_apps_follow_the_configuration(self):
-        self.assertEqual(run.get_extra_apps(self.config, ["amavis"]), ["bayestrain"])
-        self.assertEqual(run.get_extra_apps(self.config, ["rspamd"]), [])
+        self.assertEqual(
+            run.get_extra_apps(self.config, ["amavis"]),
+            ["loginwatch", "bayestrain"])
+        self.assertEqual(run.get_extra_apps(self.config, ["rspamd"]), ["loginwatch"])
         self.config.set("database", "engine", "mysql")
         self.assertEqual(
             run.get_extra_apps(self.config, ["amavis", "opendkim"]),
-            ["mailbackup", "bayestrain"])
-        self.assertEqual(run.get_extra_apps(self.config, ["rspamd"]), ["mailbackup"])
+            ["loginwatch", "mailbackup", "bayestrain"])
+        self.assertEqual(
+            run.get_extra_apps(self.config, ["rspamd"]),
+            ["loginwatch", "mailbackup"])
 
     def fake_github(self, wheel_name="modoboa-2.13.1.post4-py3-none-any.whl",
                     sha="a" * 64, assets=None):
