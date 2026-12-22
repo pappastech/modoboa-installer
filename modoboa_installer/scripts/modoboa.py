@@ -395,6 +395,11 @@ class Modoboa(base.Installer):
                 "supervisor-rq-privileged=/etc/supervisor/conf.d/modoboa-privileged-worker.conf",
                 "supervisor-rq-scheduler=/etc/supervisor/conf.d/rq-scheduler.conf",
             ]
+        if self.config.getboolean(
+                "modoboa", "inactive_accounts_job", fallback=False):
+            config_files = config_files + [
+                "inactive-accounts=/etc/cron.d/modoboa-inactive-accounts",
+            ]
         return config_files
 
     def get_template_context(self):
