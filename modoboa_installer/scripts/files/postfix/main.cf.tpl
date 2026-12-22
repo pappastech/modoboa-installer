@@ -37,7 +37,8 @@ proxy_read_maps =
 ## TLS settings
 #
 smtpd_use_tls = yes
-smtpd_tls_auth_only = no
+# Password login only after STARTTLS, and only on submission (master.cf)
+smtpd_tls_auth_only = yes
 smtpd_tls_CApath = /etc/ssl/certs
 smtpd_tls_key_file = %tls_key_file
 smtpd_tls_cert_file = %tls_cert_file
@@ -91,7 +92,9 @@ transport_maps =
 #
 %{dovecot_enabled}smtpd_sasl_type = dovecot
 %{dovecot_enabled}smtpd_sasl_path = private/auth
-%{dovecot_enabled}smtpd_sasl_auth_enable = yes
+# Port 25 is for server-to-server mail: nobody logs in there. The submission
+# service (master.cf) turns authentication on for itself.
+%{dovecot_enabled}smtpd_sasl_auth_enable = no
 %{dovecot_enabled}broken_sasl_auth_clients = yes
 %{dovecot_enabled}smtpd_sasl_security_options = noanonymous
 
