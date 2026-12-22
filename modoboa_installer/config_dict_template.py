@@ -354,6 +354,14 @@ ConfigDictTemplate = [
                 "option": "dbpassword",
                 "default": make_password,
             },
+            {
+                # Keep a copy of every scanned message in the Amavis SQL store,
+                # for the Mail review page. Existing installations must ask
+                # for it: it stores the content of all incoming mail.
+                "option": "keep_mail_copies",
+                "default": "true",
+                "upgrade_default": "false",
+            },
         ],
     },
     {

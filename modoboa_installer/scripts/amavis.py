@@ -23,6 +23,13 @@ class Amavis(base.Installer):
     ]
     with_db = True
 
+    def get_config_files(self):
+        """Add the mail copies setting when it is switched on."""
+        files = list(self.config_files)
+        if self.config.getboolean("amavis", "keep_mail_copies", fallback=False):
+            files.append("conf.d/65-keep-mail-copies")
+        return files
+
     @property
     def config_dir(self):
         """Return appropriate config dir."""

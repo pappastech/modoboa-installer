@@ -204,6 +204,34 @@ class ConfigFileTestCase(unittest.TestCase):
         self.assertEqual(config.get("bayestrain", "learn"), "no")
 
     @patch("modoboa_installer.utils.user_input")
+    def test_mail_copies_default_and_upgrade(self, mock_user_input):
+        """Fresh installs keep mail copies; existing installations must opt in."""
+        with open(os.devnull, "w") as fp:
+            sys.stdout = fp
+            run.main([
+                "--stop-after-configfile-check",
+                "--configfile", self.cfgfile,
+                "example.test"])
+        config = configparser.ConfigParser()
+        config.read(self.cfgfile)
+        self.assertTrue(config.getboolean("amavis", "keep_mail_copies"))
+
+        # Config file written by an installer that did not know the option
+        config.remove_option("amavis", "keep_mail_copies")
+        with open(self.cfgfile, "w") as fp:
+            config.write(fp)
+        mock_user_input.side_effect = ["y"]
+        with open(os.devnull, "w") as fp:
+            sys.stdout = fp
+            run.main([
+                "--stop-after-configfile-check",
+                "--configfile", self.cfgfile,
+                "example.test"])
+        config = configparser.ConfigParser()
+        config.read(self.cfgfile)
+        self.assertFalse(config.getboolean("amavis", "keep_mail_copies"))
+
+    @patch("modoboa_installer.utils.user_input")
     def test_interactive_mode_letsencrypt(self, mock_user_input):
         """Check interactive mode."""
         mock_user_input.side_effect = [
@@ -2617,6 +2645,20 @@ class ForkComponentsTestCase(unittest.TestCase):
         self.assertIn("30 4 * * * root /usr/local/sbin/bayes-train", cron)
         self.assertIn("PATH=/usr/local/sbin", cron)
         self.assertIn("MAILTO=root\n", cron)
+
+    def test_amavis_mail_copies_file(self):
+        from modoboa_installer.scripts.amavis import Amavis
+
+        installer = Amavis(self.config, False, None)
+        self.assertIn("conf.d/65-keep-mail-copies", installer.get_config_files())
+        conf = self.render(installer, "conf.d/65-keep-mail-copies.tpl")
+        self.assertIn("$archive_quarantine_method = 'sql:';\n", conf)
+        self.assertIn(
+            "$policy_bank{'ORIGINATING'}{archive_quarantine_method} = '';\n", conf)
+        self.config.set("amavis", "keep_mail_copies", "false")
+        installer = Amavis(self.config, False, None)
+        self.assertNotIn(
+            "conf.d/65-keep-mail-copies", installer.get_config_files())
 
     def test_bayestrain_needs_amavis(self):
         from modoboa_installer import utils
