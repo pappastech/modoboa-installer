@@ -473,9 +473,26 @@ class Modoboa(base.Installer):
         self.backend._exec_query(
             query, self.dbname, self.dbuser, self.dbpasswd)
 
+    def _fix_rrd_ownership(self):
+        """Make sure the Modoboa user owns the statistics file it updates.
+
+        The hourly update_statistics job runs as the Modoboa user and writes
+        new_accounts.rrd. The per-domain files are written by the mail log
+        parser, which runs as root, and stay root-owned. A new_accounts.rrd
+        left behind by a copy or restore as root would make the hourly job
+        fail with "Permission denied" every hour.
+        """
+        path = os.path.join(self.home_dir, "rrdfiles", "new_accounts.rrd")
+        if not os.path.exists(path):
+            return
+        pw = pwd.getpwnam(self.user)
+        if os.stat(path).st_uid != pw[2]:
+            os.chown(path, pw[2], pw[3])
+
     def post_run(self):
         """Additional tasks."""
         self._deploy_instance()
+        self._fix_rrd_ownership()
         if not self.upgrade:
             self.apply_settings()
 

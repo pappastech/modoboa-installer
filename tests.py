@@ -704,6 +704,31 @@ class AutoconfigTestCase(unittest.TestCase):
         self.assertNotIn("root ", content)
         self.assertIn("location / {\n        return 404;\n    }", content)
 
+    def test_rrd_ownership_fix(self):
+        """new_accounts.rrd must belong to the Modoboa user, nothing else."""
+        from unittest import mock
+        from modoboa_installer.scripts.modoboa import Modoboa
+
+        installer = Modoboa(self.config, False, None)
+        installer.home_dir = self.workdir
+        installer.user = "modoboa"
+        rrd_dir = os.path.join(self.workdir, "rrdfiles")
+        os.mkdir(rrd_dir)
+        fake_pw = ("modoboa", "x", 4242, 4343)
+        with mock.patch("modoboa_installer.scripts.modoboa.pwd.getpwnam",
+                        return_value=fake_pw), \
+                mock.patch("modoboa_installer.scripts.modoboa.os.chown") as chown:
+            # No file yet: nothing to do (a fresh install creates it itself)
+            installer._fix_rrd_ownership()
+            chown.assert_not_called()
+            # A file left by a root copy or restore is handed to Modoboa
+            path = os.path.join(rrd_dir, "new_accounts.rrd")
+            open(path, "w").close()
+            other = os.path.join(rrd_dir, "global.rrd")
+            open(other, "w").close()
+            installer._fix_rrd_ownership()
+            chown.assert_called_once_with(path, 4242, 4343)
+
     def test_allowed_hosts(self):
         from modoboa_installer.scripts.modoboa import Modoboa
 
