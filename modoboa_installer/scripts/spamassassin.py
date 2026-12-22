@@ -62,6 +62,12 @@ class Spamassassin(base.Installer):
             os.path.join(self.config_dir, "local.cf"), amavis_user)
         # sa-update runs as debian-spamd (if it exists) and reads local.cf
         utils.exec_cmd(f"usermod -a -G {amavis_user} debian-spamd")
+        # "Mark as spam / not spam" in the web interface runs sa-learn as the
+        # Modoboa worker user. It must read local.cf to reach the shared Bayes
+        # database, otherwise sa-learn silently learns into a private file
+        # database in that user's home directory.
+        modoboa_user = self.config.get("modoboa", "user")
+        utils.exec_cmd(f"usermod -a -G {amavis_user} {modoboa_user}")
         install("razor", self.config, self.upgrade, self.restore)
         utils.exec_cmd(
             "perl -pi -e 's/^CRON=0/CRON=1/' /etc/cron.daily/spamassassin")
