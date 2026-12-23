@@ -23,6 +23,11 @@ MAIL_ENABLED=yes
 MAIL_EVERY_DAYS=%{mail_every_days}
 MAIL_SOURCE=%{mail_source}
 
+# --- calendars and contacts (Radicale): one tar.gz of its storage folder ---
+RADICALE_ENABLED=%{radicale_backup_enabled}
+RADICALE_EVERY_DAYS=%{radicale_every_days}
+RADICALE_SOURCE=%{radicale_source}
+
 # Reports for Monitoring > Backups in the Modoboa interface
 REPORT_ENABLED=yes
 REPORT_CMD="%{report_cmd}"

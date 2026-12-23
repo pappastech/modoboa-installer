@@ -664,6 +664,8 @@ ConfigDictTemplate = [
             {"option": "db_every_days", "default": "1"},
             {"option": "config_every_days", "default": "7"},
             {"option": "mail_every_days", "default": "7"},
+            # Calendars and contacts are small and change daily
+            {"option": "radicale_every_days", "default": "1"},
         ]
     },
     {

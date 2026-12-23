@@ -1,16 +1,17 @@
 #!/bin/bash
-# mail-backup: databases, configuration and mail backups of this mail server, to a mounted backup storage.
+# mail-backup: databases, configuration, mail and calendar/contact backups of this mail server, to a mounted backup storage.
 # Settings live in /etc/mail-backup.conf. Run daily from /etc/cron.d/mail-backup;
-# each category (db, config, mail) only runs when its own EVERY_DAYS interval is due.
+# each category (db, config, mail, radicale) only runs when its own EVERY_DAYS interval is due.
 #
 # Output (date first in every file name, so each file stands alone):
 #   db/<YYYY-MM-DD_HHMMSS>-<database>.sql.gz
 #   config/<YYYY-MM-DD_HHMMSS>-config.tar.gz
 #   mail/<YYYY-MM-DD>-<domain>.tar.gz
+#   radicale/<YYYY-MM-DD_HHMMSS>-radicale.tar.gz     (calendars and contacts: RADICALE_SOURCE, one archive)
 # Each run is also reported to Modoboa (Monitoring > Backups) when REPORT_CMD works;
 # reports that cannot be delivered wait in /var/lib/mail-backup/pending and are retried.
 #
-# Usage: mail-backup [--force] [--only db|config|mail] [--status]
+# Usage: mail-backup [--force] [--only db|config|mail|radicale] [--status]
 #   --force   run the selected categories even if not due
 #   --only X  restrict to one category
 #   --status  show last success / next due per category and exit
@@ -28,12 +29,12 @@ while [ $# -gt 0 ]; do
     --force)  FORCE=1 ;;
     --only)   shift; ONLY="${1:-}" ;;
     --status) STATUS=1 ;;
-    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
-case "$ONLY" in ""|db|config|mail) ;; *) echo "--only must be db, config or mail" >&2; exit 2 ;; esac
+case "$ONLY" in ""|db|config|mail|radicale) ;; *) echo "--only must be db, config, mail or radicale" >&2; exit 2 ;; esac
 
 [ "${MAIL_BACKUP_NOROOT:-0}" = 1 ] || [ "$(id -u)" -eq 0 ] || { echo "mail-backup: run as root" >&2; exit 1; }
 [ -r "$CONF" ] || { echo "mail-backup: cannot read $CONF" >&2; exit 1; }
@@ -43,6 +44,9 @@ case "$ONLY" in ""|db|config|mail) ;; *) echo "--only must be db, config or mail
 : "${BACKUP_MOUNT:?}" "${BACKUP_ROOT:?}" "${KEEP_DAYS:=60}"
 : "${DB_ENABLED:=yes}" "${DB_EVERY_DAYS:=1}" "${CONFIG_ENABLED:=yes}" "${CONFIG_EVERY_DAYS:=7}"
 : "${MAIL_ENABLED:=yes}" "${MAIL_EVERY_DAYS:=7}" "${MAIL_SOURCE:=/srv/vmail}"
+# Calendars and contacts (Radicale). Without a setting in the configuration file, it is backed up when the folder exists.
+: "${RADICALE_SOURCE:=/srv/radicale/collections}" "${RADICALE_EVERY_DAYS:=1}"
+if [ -z "${RADICALE_ENABLED:-}" ]; then [ -d "$RADICALE_SOURCE" ] && RADICALE_ENABLED=yes || RADICALE_ENABLED=no; fi
 : "${REPORT_ENABLED:=yes}"
 : "${REPORT_CMD:=runuser -u modoboa -- /srv/modoboa/env/bin/python /srv/modoboa/instance/manage.py backup_import}"
 mkdir -p "$STATE/pending"
@@ -63,7 +67,7 @@ due() {
 
 if [ "$STATUS" = 1 ]; then
   printf '%-8s %-8s %-12s %-14s %s\n' category enabled every-days last-success due
-  for c in db config mail; do
+  for c in db config mail radicale; do
     printf '%-8s %-8s %-12s %-14s %s\n' "$c" "$(eval echo "\${${c^^}_ENABLED}")" "$(every $c)" "$(last $c || true)" "$(due $c && echo yes || echo no)"
   done
   mountpoint -q "$BACKUP_MOUNT" && echo "NAS mounted at $BACKUP_MOUNT" || echo "NAS NOT mounted at $BACKUP_MOUNT"
@@ -82,7 +86,7 @@ fail() { log "ERROR: $*"; echo "mail-backup: $*" >&2; FAILED=1; }
 if ! mountpoint -q "$BACKUP_MOUNT"; then
   echo "mail-backup: $BACKUP_MOUNT is not a mounted filesystem, nothing backed up" >&2; exit 1
 fi
-mkdir -p "$BACKUP_ROOT"/{db,config,mail,logs} "$STATE/pending" || { echo "mail-backup: cannot create $BACKUP_ROOT" >&2; exit 1; }
+mkdir -p "$BACKUP_ROOT"/{db,config,mail,radicale,logs} "$STATE/pending" || { echo "mail-backup: cannot create $BACKUP_ROOT" >&2; exit 1; }
 log "start (force=$FORCE only=${ONLY:-all})"
 ts=$(date +%F_%H%M%S)
 
@@ -197,7 +201,23 @@ run_mail() {
   return 1
 }
 
-for c in db config mail; do
+run_radicale() {
+  # Calendars and contacts: one tar.gz of the whole Radicale storage folder (small: plain .ics/.vcf files).
+  local out tmp rc
+  [ -d "$RADICALE_SOURCE" ] || { fail "radicale source missing: $RADICALE_SOURCE"; add_item radicale "" "" failed "source missing"; return 1; }
+  out="$BACKUP_ROOT/radicale/${ts}-radicale.tar.gz"; tmp="$BACKUP_ROOT/radicale/.${ts}-radicale.tar.gz.part"
+  tar -C "$(dirname "$RADICALE_SOURCE")" -czf "$tmp" "$(basename "$RADICALE_SOURCE")" 2>>"$LOG"; rc=$?
+  # tar exit 1 = a file changed while being read; 2+ = fatal
+  if [ $rc -le 1 ] && tar -tzf "$tmp" >/dev/null 2>>"$LOG"; then
+    mv "$tmp" "$out"; log "radicale ok ($(du -h "$out" | cut -f1), tar exit $rc)"
+    add_item radicale "$out" "$(size_of "$out")" ok "tar exit $rc"
+    prune_files "$BACKUP_ROOT/radicale"
+  else
+    rm -f "$tmp"; fail "radicale archive failed (tar exit $rc)"; add_item radicale "" "" failed "tar exit $rc"; return 1
+  fi
+}
+
+for c in db config mail radicale; do
   [ -n "$ONLY" ] && [ "$ONLY" != "$c" ] && continue
   enabled "$c" || { log "$c: disabled"; continue; }
   due "$c" || { log "$c: not due yet"; continue; }

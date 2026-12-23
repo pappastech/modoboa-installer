@@ -2771,6 +2771,21 @@ class ForkComponentsTestCase(unittest.TestCase):
         cron = self.render(installer, "crontab.tpl")
         self.assertIn("30 3 * * * root /usr/local/sbin/mail-backup", cron)
 
+    def test_mailbackup_calendars(self):
+        installer = self.get_mailbackup()
+        conf = self.render(installer, "mail-backup.conf.tpl")
+        self.assertIn("RADICALE_EVERY_DAYS=1\n", conf)
+        self.assertIn("RADICALE_SOURCE=/srv/radicale/collections\n", conf)
+        self.assertIn("RADICALE_ENABLED=yes\n", conf)
+        self.config.set("radicale", "enabled", "false")
+        installer = self.get_mailbackup()
+        conf = self.render(installer, "mail-backup.conf.tpl")
+        self.assertIn("RADICALE_ENABLED=no\n", conf)
+        # the script knows the category
+        script = open(installer.get_file_path("mail-backup")).read()
+        self.assertIn("run_radicale()", script)
+        self.assertIn("db config mail radicale", script)
+
     def test_mailbackup_config_paths_exist_only(self):
         installer = self.get_mailbackup()
         existing = os.path.join(self.workdir, "etc-postfix")

@@ -1,4 +1,4 @@
-"""Scheduled backups (databases, configuration, mail) with reports to Modoboa."""
+"""Scheduled backups (databases, configuration, mail, calendars) with reports to Modoboa."""
 
 import os
 import shutil
@@ -11,7 +11,7 @@ CONFIG_DIR_OPTIONS = [
     "postfix", "dovecot", "amavis", "spamassassin", "opendkim", "nginx", "uwsgi",
 ]
 EXTRA_CONFIG_PATHS = [
-    "/etc/opendkim.conf", "/etc/opendkim.hosts", "/etc/rspamd",
+    "/etc/opendkim.conf", "/etc/opendkim.hosts", "/etc/rspamd", "/etc/radicale",
     "/var/lib/amavis/.razor", "/var/lib/amavis/.pyzor",
     "/etc/letsencrypt", "/etc/supervisor/conf.d", "/etc/cron.d",
     "/etc/postwhite.conf", "/etc/fail2ban", "/etc/fstab", "/etc/hosts",
@@ -78,6 +78,10 @@ class Mailbackup(base.Installer):
             "backup_databases": " ".join(self.databases()),
             "backup_config_paths": " ".join(self.config_paths()),
             "mail_source": self.config.get("dovecot", "home_dir"),
+            "radicale_backup_enabled": "yes" if self._enabled("radicale") else "no",
+            "radicale_source": os.path.join(
+                self.config.get("radicale", "home_dir", fallback="/srv/radicale"),
+                "collections"),
             "report_cmd": "runuser -u {} -- {}/bin/python {}/manage.py backup_import".format(
                 self.config.get("modoboa", "user"),
                 self.config.get("modoboa", "venv_path"),
