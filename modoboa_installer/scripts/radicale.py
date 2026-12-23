@@ -54,6 +54,8 @@ class Radicale(base.Installer):
             "oauth2_client_secret": oauth2_client_secret,
             "modoboa_rights_endpoint": (
                 f"https://{hostname}/api/v2/calendar-rights/"),
+            "dovecot_socket": self.config.get(
+                "dovecot", "radicale_auth_socket_path"),
         })
         return context
 

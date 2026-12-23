@@ -73,6 +73,10 @@
 # Value: none | htpasswd | remote_user | http_x_remote_user
 type = radicale_modoboa_auth_oauth2
 
+# Password logins (phones, calendar apps): Radicale asks Dovecot to check them
+# through a socket only the radicale user can open (see dovecot 10-master.conf)
+dovecot_socket = %{dovecot_socket}
+
 # Htpasswd filename
 # htpasswd_filename = users
 

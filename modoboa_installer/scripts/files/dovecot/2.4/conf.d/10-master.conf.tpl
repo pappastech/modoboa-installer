@@ -146,7 +146,7 @@ service auth {
   }
 
   %{radicale_enabled}unix_listener auth-radicale {
-  %{radicale_enabled}  mode = 0666
+  %{radicale_enabled}  mode = 0600
   %{radicale_enabled}  user = %{radicale_user}
   %{radicale_enabled}  group = %{radicale_user}
   %{radicale_enabled}}

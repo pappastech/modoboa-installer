@@ -412,6 +412,30 @@ class IntrospectionInstanceTestCase(unittest.TestCase):
         self.assertIn(
             "socket = /run/uwsgi/app/modoboa_instance/socket\n", content)
 
+    def test_nginx_redirects_caldav_discovery(self):
+        from unittest.mock import patch
+        from modoboa_installer.scripts.nginx import Nginx
+
+        nginx = Nginx(self.config, False, None)
+        self.config.set("radicale", "enabled", "true")
+        calls = {}
+
+        def fake_setup(app, hostname=None, extra_config=None):
+            calls[app] = extra_config
+
+        with patch.object(nginx, "_setup_config", side_effect=fake_setup), \
+                patch("modoboa_installer.scripts.nginx.os.path.exists", return_value=True):
+            nginx.post_run()
+        extra = calls["modoboa"]
+        self.assertIn("location = /.well-known/caldav {\n        return 301 /radicale/;", extra)
+        self.assertIn("location = /.well-known/carddav {\n        return 301 /radicale/;", extra)
+        self.assertIn("location /radicale/ {", extra)
+        self.config.set("radicale", "enabled", "false")
+        with patch.object(nginx, "_setup_config", side_effect=fake_setup), \
+                patch("modoboa_installer.scripts.nginx.os.path.exists", return_value=True):
+            nginx.post_run()
+        self.assertNotIn("well-known", calls["modoboa"] or "")
+
     def test_nginx_routes_introspection(self):
         from modoboa_installer import utils
         from modoboa_installer.scripts.nginx import Nginx
@@ -2452,6 +2476,29 @@ class HardeningComponentsTestCase(unittest.TestCase):
         self.assertIn(
             "40 3 * * * modoboa /srv/modoboa/env/bin/python /srv/modoboa/instance/manage.py "
             "clean_inactive_accounts --silent --notify", text)
+
+    def test_dovecot_socket_for_radicale(self):
+        for version in ("2.3", "2.4"):
+            text = self.render(
+                "dovecot/%s/conf.d/10-master.conf.tpl" % version,
+                radicale_enabled="", radicale_user="radicale")
+            self.assertIn("unix_listener auth-radicale {", text, version)
+            block = text[text.index("unix_listener auth-radicale"):][:200]
+            self.assertIn("mode = 0600", block, version)
+            self.assertIn("user = radicale", block, version)
+            self.assertNotIn("mode = 0666\n  user = radicale", text, version)
+            off = self.render(
+                "dovecot/%s/conf.d/10-master.conf.tpl" % version,
+                radicale_enabled="#", radicale_user="radicale")
+            self.assertIn("#unix_listener auth-radicale {", off, version)
+            self.assertNotIn("\n  unix_listener auth-radicale", off, version)
+
+    def test_radicale_uses_that_socket(self):
+        text = self.render(
+            "radicale/config.tpl", dovecot_socket="/var/run/dovecot/auth-radicale")
+        auth = text[text.index("[auth]"):text.index("[rights]")]
+        self.assertIn("dovecot_socket = /var/run/dovecot/auth-radicale\n", auth)
+        self.assertIn("type = radicale_modoboa_auth_oauth2", auth)
 
     def test_login_watch_trusted_networks(self):
         import importlib.machinery

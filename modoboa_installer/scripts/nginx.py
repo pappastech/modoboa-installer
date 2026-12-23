@@ -61,6 +61,14 @@ class Nginx(base.Installer):
 
         if self.config.getboolean("radicale", "enabled"):
             extra_modoboa_config += """
+    # CalDAV / CardDAV auto-discovery: phones and calendar apps ask for these first
+    location = /.well-known/caldav {
+        return 301 /radicale/;
+    }
+    location = /.well-known/carddav {
+        return 301 /radicale/;
+    }
+
     location /radicale/ {
         proxy_pass http://localhost:5232/; # The / is important!
         proxy_set_header X-Script-Name /radicale;
