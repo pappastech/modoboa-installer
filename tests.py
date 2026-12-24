@@ -2569,6 +2569,60 @@ class ForkComponentsTestCase(unittest.TestCase):
             return utils.ConfigFileTemplate(fp.read()).substitute(
                 installer.get_template_context())
 
+    def test_dovecot_pop3_only_when_the_mailbox_allows_it(self):
+        from modoboa_installer.scripts.dovecot import Dovecot
+
+        cases = [
+            ("2.3", "mysql", "dovecot/2.3/dovecot-sql-mysql.conf.ext.tpl",
+             "AND (mb.allow_pop3=1 OR '%s' <> 'pop3') AND u.email='%u'"),
+            ("2.3", "postgres", "dovecot/2.3/dovecot-sql-postgres.conf.ext.tpl",
+             "AND (mb.allow_pop3 IS TRUE OR '%s' <> 'pop3') AND email='%u'"),
+            ("2.4", "mysql", "dovecot/2.4/conf.d/auth-sql-mysql.conf.ext.tpl",
+             "AND (mb.allow_pop3=1 OR '%{protocol}' <> 'pop3') AND u.email='%{user}'"),
+            ("2.4", "postgres", "dovecot/2.4/conf.d/auth-sql-postgres.conf.ext.tpl",
+             "AND (mb.allow_pop3 IS TRUE OR '%{protocol}' <> 'pop3') AND email='%{user}'"),
+        ]
+        import string
+
+        here = os.path.join(os.path.dirname(__file__), "modoboa_installer", "scripts", "files")
+
+        class T(string.Template):
+            delimiter = "%"
+
+        def render(template, **values):
+            with open(os.path.join(here, template)) as fp:
+                return T(fp.read()).safe_substitute(**values)
+
+        dovecot = Dovecot(self.config, False, None)
+        for version, engine, template, expected in cases:
+            from unittest.mock import PropertyMock
+
+            dovecot.dbengine = engine
+            with patch.object(Dovecot, "version", new_callable=PropertyMock,
+                              return_value=version):
+                fragment = dovecot.get_pop3_per_user_check()
+            text = render(
+                template, pop3_per_user_check=fragment, modoboa_2_2_or_greater="",
+                not_modoboa_2_2_or_greater="#", home_dir="/srv/vmail")
+            self.assertIn(expected, text, (version, engine))
+            # the send-only rule is still there
+            self.assertIn("is_send_only", text)
+        # Off: the query is exactly what it was, for a Modoboa without the column
+        self.config.set("dovecot", "per_user_pop3", "false")
+        self.assertEqual(dovecot.get_pop3_per_user_check(), "")
+        text = render(
+            "dovecot/2.3/dovecot-sql-mysql.conf.ext.tpl", pop3_per_user_check="",
+            modoboa_2_2_or_greater="", not_modoboa_2_2_or_greater="#",
+            home_dir="/srv/vmail")
+        self.assertNotIn("allow_pop3", text)
+
+    def test_per_user_pop3_defaults(self):
+        self.assertEqual(self.config.get("dovecot", "per_user_pop3"), "true")
+        from modoboa_installer import config_dict_template as cdt
+        opt = [o for o in cdt.ConfigDictTemplate if o["name"] == "dovecot"][0]["values"]
+        opt = [o for o in opt if o["option"] == "per_user_pop3"][0]
+        self.assertEqual(opt["upgrade_default"], "false")
+
     def test_default_configuration(self):
         self.assertEqual(self.config.get("modoboa", "package_url"), "")
         self.assertEqual(self.config.get("modoboa", "package_sha256"), "")

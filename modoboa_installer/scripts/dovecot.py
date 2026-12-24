@@ -189,6 +189,19 @@ class Dovecot(base.Installer):
         )
         super().install_packages()
 
+    def get_pop3_per_user_check(self):
+        """SQL condition added to the password query: POP3 only when allowed.
+
+        The fork's Modoboa keeps the choice in admin_mailbox.allow_pop3 (off by
+        default). Left out when the option is off, since a Modoboa without that
+        column would make every login fail.
+        """
+        if not self.config.getboolean("dovecot", "per_user_pop3"):
+            return ""
+        protocol = "%{protocol}" if self.version == "2.4" else "%s"
+        flag = "mb.allow_pop3 IS TRUE" if self.dbengine == "postgres" else "mb.allow_pop3=1"
+        return f"AND ({flag} OR '{protocol}' <> 'pop3') "
+
     def get_template_context(self):
         """Additional variables."""
         context = super().get_template_context()
@@ -223,6 +236,7 @@ class Dovecot(base.Installer):
                 "do_move_spam_to_junk": (
                     "" if self.move_spam_to_junk else "#"
                 ),
+                "pop3_per_user_check": self.get_pop3_per_user_check(),
                 "oauth2_introspection_url": oauth2_introspection_url,
                 "radicale_user": self.config.get("radicale", "user"),
                 "self_signed_comment": (

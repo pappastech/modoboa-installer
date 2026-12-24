@@ -123,7 +123,7 @@ pgsql %dbhost {
 #    FROM users WHERE userid = '%%{user|username}' AND domain = '%%{user|domain}'
 #}
 passdb sql {
-  query = SELECT email AS user, password FROM core_user u INNER JOIN admin_mailbox mb ON u.id=mb.user_id INNER JOIN admin_domain dom ON mb.domain_id=dom.id WHERE (mb.is_send_only IS NOT TRUE OR '%%{protocol}' NOT IN ('imap', 'pop3')) AND email='%%{user}' AND is_active AND dom.enabled
+  query = SELECT email AS user, password FROM core_user u INNER JOIN admin_mailbox mb ON u.id=mb.user_id INNER JOIN admin_domain dom ON mb.domain_id=dom.id WHERE (mb.is_send_only IS NOT TRUE OR '%%{protocol}' NOT IN ('imap', 'pop3')) %{pop3_per_user_check}AND email='%%{user}' AND is_active AND dom.enabled
 }
 
 #userdb sql {

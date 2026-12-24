@@ -428,6 +428,11 @@ ConfigDictTemplate = [
                 "default": "",
             },
             {
+                "option": "per_user_pop3",
+                "default": "true",
+                "upgrade_default": "false",
+            },
+            {
                 "option": "postmaster_address",
                 "default": "postmaster@%(domain)s",
             },
