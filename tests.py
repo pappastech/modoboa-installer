@@ -2450,6 +2450,8 @@ class HardeningComponentsTestCase(unittest.TestCase):
         installer.config.set("fail2ban", "mail_jails", "true")
         files = installer.get_config_files()
         self.assertIn("jail.d/mail-auth-slow.conf", files)
+        self.assertIn("jail.d/mail-auth-pop3.conf", files)
+        self.assertIn("filter.d/dovecot-pop3.conf", files)
         self.assertIn("fail2ban.d/mail-dbpurge.conf", files)
         text = self.render("fail2ban/jail.d/mail-auth.conf.tpl", ignoreip="127.0.0.1/8 10.1.0.0/16")
         self.assertIn("ignoreip = 127.0.0.1/8 10.1.0.0/16", text)
@@ -2476,6 +2478,21 @@ class HardeningComponentsTestCase(unittest.TestCase):
         self.assertIn(
             "40 3 * * * modoboa /srv/modoboa/env/bin/python /srv/modoboa/instance/manage.py "
             "clean_inactive_accounts --silent --notify", text)
+
+    def test_pop3_has_its_own_jail_on_its_own_ports(self):
+        jail = self.render("fail2ban/jail.d/mail-auth-pop3.conf.tpl")
+        pop3 = jail[jail.index("[dovecot-pop3]"):]
+        self.assertIn("port = pop3,pop3s", pop3)
+        self.assertIn("filter = dovecot-pop3", pop3)
+        self.assertIn("maxretry = 5", pop3)
+        # the IMAP jail must not count POP3 lines
+        imap = jail[jail.index("[dovecot]"):jail.index("[dovecot-pop3]")]
+        self.assertIn("ignoreregex = pop3-login:", imap)
+        filt = self.render("fail2ban/filter.d/dovecot-pop3.conf.tpl")
+        self.assertIn("before = dovecot.conf", filt)
+        self.assertIn(
+            "prefregex = ^%(__prefix_line)spop3-login: (?:Info: )?"
+            "<F-CONTENT>.+</F-CONTENT>$", filt)
 
     def test_dovecot_socket_for_radicale(self):
         for version in ("2.3", "2.4"):

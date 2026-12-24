@@ -15,6 +15,8 @@ class Fail2ban(base.Installer):
     mail_config_files = [
         "jail.d/mail-auth.conf",
         "jail.d/mail-auth-slow.conf",
+        "jail.d/mail-auth-pop3.conf",
+        "filter.d/dovecot-pop3.conf",
         "fail2ban.d/mail-dbpurge.conf",
     ]
 
