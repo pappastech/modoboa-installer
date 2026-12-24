@@ -2479,6 +2479,15 @@ class HardeningComponentsTestCase(unittest.TestCase):
             "40 3 * * * modoboa /srv/modoboa/env/bin/python /srv/modoboa/instance/manage.py "
             "clean_inactive_accounts --silent --notify", text)
 
+    def test_mail_jails_ban_mail_ports_only(self):
+        text = self.render("fail2ban/jail.d/mail-auth.conf.tpl", ignoreip="127.0.0.1/8")
+        for jail in ("[dovecot]", "[postfix-sasl]"):
+            start = text.index(jail)
+            section = text[start:text.find("\n[", start + 1) if "\n[" in text[start + 1:] else None]
+            self.assertIn("port = smtp,465,submission,imap,imaps,pop3,pop3s,sieve", section, jail)
+            for web in ("http", "https", "443", "80"):
+                self.assertNotIn(web, section.split("port =")[1].split("\n")[0], jail)
+
     def test_pop3_has_its_own_jail_on_its_own_ports(self):
         jail = self.render("fail2ban/jail.d/mail-auth-pop3.conf.tpl")
         pop3 = jail[jail.index("[dovecot-pop3]"):]
